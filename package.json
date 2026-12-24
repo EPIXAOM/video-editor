@@ -1,0 +1,18 @@
+{
+  "name": "video-editor-workspace",
+  "private": true,
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1",
+    "check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1",
+    "e2e": "tauri build --debug --no-bundle && node --test --test-concurrency=1 --test-reporter=spec e2e/*.test.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "playwright-core": "1.66.1"
+  }
+}

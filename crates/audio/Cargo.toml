@@ -1,0 +1,13 @@
+[package]
+name = "ve-audio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# ไม่ใช้ค่าเริ่มต้นของ crate ซึ่งพ่วงโปรแกรมบรรทัดคำสั่งมาด้วย
+nnnoiseless = { version = "0.5.2", default-features = false }
+ve-core.workspace = true
+
+[lints]
+workspace = true

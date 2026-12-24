@@ -1,0 +1,19 @@
+[package]
+name = "ve-storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ve-core.workspace = true
+pathdiff = "0.2.3"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ts-rs.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

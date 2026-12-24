@@ -1,0 +1,15 @@
+[package]
+name = "ve-render"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["dx12", "wgsl", "std"] }
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

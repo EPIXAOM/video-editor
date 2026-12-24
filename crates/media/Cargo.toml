@@ -1,0 +1,24 @@
+[package]
+name = "ve-media"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ve-audio.workspace = true
+ve-core.workspace = true
+ve-render.workspace = true
+sha2 = "0.11.3"
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ts-rs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+win32job = "2.1.0"
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[lints]
+workspace = true

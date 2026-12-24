@@ -1,0 +1,24 @@
+[package]
+name = "ve-export"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ts-rs.workspace = true
+ve-core.workspace = true
+ve-media.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Power"] }
+
+[dev-dependencies]
+ve-playback.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

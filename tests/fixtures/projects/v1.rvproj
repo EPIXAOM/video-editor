@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "appVersion": "0.1.0",
+  "project": {
+    "id": "6f0a2f4e-6f0b-4a53-9a6e-0f3b6f4f6a01",
+    "name": "ตัวอย่าง v1",
+    "settings": { "width": 1920, "height": 1080, "frameRate": { "num": 30000, "den": 1001 }, "sampleRate": 48000 },
+    "media": [
+      {
+        "id": "0b9b7a56-5a0c-4d6e-8d0e-2f6c1f0c7b11",
+        "path": "Z:\\ที่เก็บเก่า\\คลิป 🎬.mp4",
+        "sizeBytes": 123456,
+        "fingerprint": "abc",
+        "info": {
+          "kind": "video",
+          "container": "mov,mp4,m4a,3gp,3g2,mj2",
+          "duration": 7056000000,
+          "video": { "codec": "h264", "width": 1920, "height": 1080, "frameRate": { "num": 30, "den": 1 }, "pixelFormat": "yuv420p" },
+          "audio": { "codec": "aac", "sampleRate": 48000, "channels": 2 }
+        }
+      }
+    ]
+  },
+  "relativePaths": { "0b9b7a56-5a0c-4d6e-8d0e-2f6c1f0c7b11": "คลิป 🎬.mp4" }
+}

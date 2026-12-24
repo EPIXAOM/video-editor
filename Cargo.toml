@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/audio", "crates/core", "crates/export", "crates/library", "crates/media", "crates/playback", "crates/render", "crates/storage", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+ve-audio = { path = "crates/audio" }
+ve-core = { path = "crates/core" }
+ve-export = { path = "crates/export" }
+ve-library = { path = "crates/library" }
+ve-media = { path = "crates/media" }
+ve-playback = { path = "crates/playback" }
+ve-render = { path = "crates/render" }
+ve-storage = { path = "crates/storage" }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tracing = "0.1.45"
+ts-rs = "12.0.1"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+
+# ผสมภาพทีละพิกเซลบน CPU ช้ามากถ้าไม่ optimize แม้ใน debug build (ใช้ทดสอบกับโปรแกรมจริง)
+[profile.dev.package.ve-render]
+opt-level = 3
+
+# เหตุผลเดียวกันกับ Filter เสียง ซึ่งต้องทำทันระหว่างเล่น
+[profile.dev.package.ve-audio]
+opt-level = 3
+
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3

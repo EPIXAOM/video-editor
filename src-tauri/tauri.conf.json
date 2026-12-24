@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "video-editor",
+  "identifier": "local.video-editor.app",
+  "build": {
+    "beforeDevCommand": "npm run dev -w frontend",
+    "beforeBuildCommand": "npm run build -w frontend",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "title": "video-editor", "width": 1280, "height": 800, "minWidth": 1024, "minHeight": 640, "backgroundColor": "#17191c" }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"] }
+}

@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@theme {
+  --color-base-bg: #17191c;
+  --color-panel: #1f2226;
+  --color-raised: #2a2e34;
+  --color-line: #343941;
+  --color-ink: #e8eaed;
+  --color-muted: #a0a7b0;
+  --color-accent: #ffb224;
+  --color-clip-visual: #2f5573;
+  --color-clip-audio: #2c6152;
+  --color-good: #5bd18b;
+  --color-bad: #ff7a70;
+  --font-sans: "Segoe UI", "Leelawadee UI", sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-base-bg);
+  color: var(--color-ink);
+}
+
+progress {
+  appearance: none;
+  overflow: hidden;
+  border-radius: 999px;
+}
+progress::-webkit-progress-bar {
+  background: var(--color-line);
+}
+progress::-webkit-progress-value {
+  background: var(--color-ink);
+}
+/* ยังบอกสัดส่วนไม่ได้: แถบวิ่งแทน */
+progress:indeterminate {
+  background: linear-gradient(90deg, var(--color-line) 35%, var(--color-ink) 50%, var(--color-line) 65%) 0 0 / 300% 100%;
+  animation: progress-sweep 1.6s linear infinite;
+}
+progress:indeterminate::-webkit-progress-bar {
+  background: transparent;
+}
+@keyframes progress-sweep {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  progress:indeterminate { animation: none; }
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* track ที่ล็อก */
+.locked-lane {
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgb(255 255 255 / 0.04) 8px 16px);
+}
+
+/* วงล้อสี: แดงอยู่ทางขวา ทวนเข็มนาฬิกาไปเหลือง เขียว ตรงกับ Wheel::rgb ใน crates/render/src/grade.rs */
+.color-wheel {
+  background:
+    radial-gradient(closest-side, var(--color-raised) 12%, transparent 100%),
+    conic-gradient(from 90deg, #e33, #c3c, #44f, #1cc, #3b3, #cc2, #e33);
+}
+
+/* แถบเลื่อนของค่าสี */
+.value-slider {
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--track, var(--color-line));
+}
+.value-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--color-ink);
+  border: 2px solid var(--color-panel);
+  box-shadow: 0 0 0 1px var(--color-muted);
+}
+
+/* Volume ใน Mixer */
+.fader {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 4px;
+  height: 100%;
+}
+.fader::-webkit-slider-thumb {
+  width: 22px;
+  height: 10px;
+  border-radius: 3px;
+  margin-inline: 0;
+}
+
+/* มาตรวัดเสียง: เขียวถึง -12 dB เหลืองถึง 0 dB แล้วแดง (ช่วง -60 ถึง +6 dB) */
+.meter {
+  background: linear-gradient(to top, var(--color-good) 0 72%, var(--color-accent) 73% 90.5%, var(--color-bad) 91%);
+}

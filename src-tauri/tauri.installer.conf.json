@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "resources": {
+      "../vendor/ffmpeg/bin/ffmpeg.exe": "ffmpeg/ffmpeg.exe",
+      "../vendor/ffmpeg/bin/ffprobe.exe": "ffmpeg/ffprobe.exe",
+      "../vendor/ffmpeg/bin/*.dll": "ffmpeg/",
+      "../vendor/ffmpeg/LICENSE.txt": "ffmpeg/LICENSE.txt",
+      "../dist/THIRD-PARTY.txt": "THIRD-PARTY.txt"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
+      "nsis": { "installMode": "currentUser", "languages": ["Thai"] }
+    }
+  }
+}
