@@ -4669,7 +4669,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "ve-audio"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "nnnoiseless",
  "ve-core",
@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "ve-core"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "proptest",
  "serde",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "ve-export"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4705,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "ve-library"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "notify",
  "serde",
@@ -4719,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "ve-media"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4737,7 +4737,7 @@ dependencies = [
 
 [[package]]
 name = "ve-playback"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "cpal",
  "rtrb",
@@ -4752,7 +4752,7 @@ dependencies = [
 
 [[package]]
 name = "ve-render"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -4763,7 +4763,7 @@ dependencies = [
 
 [[package]]
 name = "ve-storage"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "pathdiff",
  "rusqlite",
@@ -4790,7 +4790,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video-editor"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
