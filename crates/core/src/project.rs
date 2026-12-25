@@ -1,4 +1,6 @@
 use crate::audio::Master;
+use crate::folder::Folder;
+use crate::marker::Marker;
 use crate::media::{FrameRate, MediaId, MediaRef};
 use crate::timeline::{Track, default_tracks};
 use serde::{Deserialize, Serialize};
@@ -55,6 +57,14 @@ pub struct Project {
     /// ไฟล์ก่อน M9 ไม่มี ได้ค่าที่ไม่เปลี่ยนเสียง
     #[serde(default)]
     pub master: Master,
+    /// เรียงตามเวลา
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<Marker>>")]
+    pub markers: Vec<Marker>,
+    /// โฟลเดอร์ที่จัดไฟล์ในโปรเจกต์
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<Folder>>")]
+    pub folders: Vec<Folder>,
 }
 
 impl Project {
@@ -67,6 +77,8 @@ impl Project {
             media: Vec::new(),
             tracks: default_tracks(),
             master: Master::default(),
+            markers: Vec::new(),
+            folders: Vec::new(),
         })
     }
 

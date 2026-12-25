@@ -14,12 +14,22 @@ const SAMPLE_RATE: u32 = 48_000;
 const BLOCK: usize = (SAMPLE_RATE / PEAKS_PER_SECOND) as usize * CHANNELS;
 
 /// ค่าสูงสุดของทุกช่องเสียงในแต่ละช่วง 10 ms โดย 255 คือดังสุด
-pub fn load_or_create(tools: &FfmpegTools, media: &MediaRef, dir: &Path) -> Result<Vec<u8>> {
-    let file = dir.join(format!("{}.peaks", media.fingerprint));
+/// `sound` คือลำดับแทร็กเสียงในไฟล์
+pub fn load_or_create(
+    tools: &FfmpegTools,
+    media: &MediaRef,
+    sound: u32,
+    dir: &Path,
+) -> Result<Vec<u8>> {
+    let name = match sound {
+        0 => format!("{}.peaks", media.fingerprint),
+        _ => format!("{}-{sound}.peaks", media.fingerprint),
+    };
+    let file = dir.join(name);
     if let Some(peaks) = cache::load(&file) {
         return Ok(peaks);
     }
-    let mut stream = PcmStream::open(tools, media, Ticks(0), SAMPLE_RATE, NORMAL_SPEED)?;
+    let mut stream = PcmStream::open(tools, media, sound, Ticks(0), SAMPLE_RATE, NORMAL_SPEED)?;
     let mut peaks = Vec::new();
     let mut block = [0.0_f32; BLOCK];
     while !stream.ended() {

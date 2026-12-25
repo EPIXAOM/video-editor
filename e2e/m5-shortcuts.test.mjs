@@ -1,9 +1,9 @@
-// ปรับคีย์ลัด: แจ้งเมื่อชนก่อนบันทึก ใช้ได้ทันที และจำไว้หลังเปิดโปรแกรมใหม่
+// ปรับคีย์ลัด: ถามก่อนย้ายคีย์ที่มีคำสั่งอื่นใช้ ใช้ได้ทันที และจำไว้หลังเปิดโปรแกรมใหม่
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { dropFiles, ffmpeg, launch, openPreferences, resetWork, work } from "./driver.mjs";
 
 const numbered = join(work, "หมายเลข.mp4");
 let app;
@@ -47,34 +47,48 @@ after(() => app?.crash());
 const dialog = () => page.getByRole("dialog");
 const keyButton = (label) => dialog().getByRole("button", { name: `คีย์ของ ${label}`, exact: true });
 async function openEditor() {
-  await button("ตั้งค่าโปรแกรม").click();
-  await dialog().getByRole("button", { name: "ปรับคีย์ลัด" }).click();
+  await openPreferences(page, "คีย์ลัด");
   await dialog().getByRole("list", { name: "รายการคีย์ลัด" }).waitFor();
 }
+const close = () => dialog().getByRole("button", { name: "ปิด", exact: true }).click();
+const press = async (label, key) => {
+  await keyButton(label).click();
+  await page.keyboard.press(key);
+};
+const saved = () => page.evaluate(() => window.__TAURI_INTERNALS__.invoke("preferences")).then((p) => Object.keys(p.shortcuts).sort());
+async function keyIs(label, text) {
+  for (let i = 0; i < 40 && (await keyButton(label).innerText()) !== text; i++) await page.waitForTimeout(50);
+  assert.equal(await keyButton(label).innerText(), text, label);
+}
+const shot = (name) => process.env.VE_SHOTS && page.screenshot({ path: join(process.env.VE_SHOTS, `${name}.png`) });
 
-test("a clashing key is reported and cannot be saved", async () => {
+test("a key in use is only taken after a yes", async () => {
   await openEditor();
-  await keyButton("ตัดที่ Playhead").click();
-  await page.keyboard.press("KeyF");
-  await dialog().getByText("ชนกับ เต็มจอ").waitFor();
-  await dialog().getByText("ชนกับ ตัดที่ Playhead").waitFor();
-  await dialog().getByText("มีคีย์ชนกัน 2 คำสั่ง แก้ก่อนบันทึก").waitFor();
-  assert.equal(await dialog().getByRole("button", { name: "บันทึก", exact: true }).isDisabled(), true);
-  await page.screenshot({ path: join(work, "shortcuts.png") });
+  await shot("settings-shortcuts");
+  await press("ตัดที่ Playhead", "KeyF");
+  await dialog().getByText("F ใช้กับ เต็มจอ อยู่").waitFor();
+  await shot("settings-clash");
+  assert.deepEqual(await saved(), [], "nothing changes before the answer");
+  await dialog().getByRole("button", { name: "ยกเลิก" }).click();
+  await keyIs("ตัดที่ Playhead", "S");
+  await press("ตัดที่ Playhead", "KeyF");
+  await dialog().getByRole("button", { name: "ย้ายมาใช้ที่นี่" }).click();
+  await keyIs("ตัดที่ Playhead", "F");
+  await keyIs("เต็มจอ", "ไม่มี");
   // Esc ใช้ไม่ได้ และไม่ปิดหน้าต่าง
-  await keyButton("ตัดที่ Playhead").click();
-  await page.keyboard.press("Escape");
+  await press("ตัดที่ Playhead", "Escape");
   await dialog().getByText("Esc ใช้เป็นคีย์ลัดไม่ได้").waitFor();
+  // คืนค่าทีละคำสั่ง
+  await dialog().getByRole("button", { name: "คืนค่าเดิมของ ตัดที่ Playhead" }).click();
+  await dialog().getByRole("button", { name: "คืนค่าเดิมของ เต็มจอ" }).click();
+  await keyIs("เต็มจอ", "F");
+  assert.deepEqual(await saved(), []);
 });
 
 test("a new key works at once and the old one stops", async () => {
-  await keyButton("ตัดที่ Playhead").click();
-  await page.keyboard.press("Shift+KeyK");
-  await dialog().getByText("มีคีย์ชนกัน").waitFor({ state: "detached" });
-  assert.equal(await keyButton("ตัดที่ Playhead").innerText(), "Shift+K");
-  await dialog().getByRole("button", { name: "บันทึก", exact: true }).click();
-  await dialog().getByText("เปลี่ยนไว้ 1 คำสั่ง").waitFor();
-  await dialog().getByRole("button", { name: "เสร็จ" }).click();
+  await press("ตัดที่ Playhead", "Shift+KeyK");
+  await keyIs("ตัดที่ Playhead", "Shift+K");
+  await close();
   assert.equal(await button("ตัดที่ Playhead").getAttribute("title"), "ตัดที่ Playhead (Shift+K)");
   await playhead(30);
   await page.keyboard.press("KeyS");
@@ -89,9 +103,35 @@ test("changed keys are remembered and can go back to the defaults", async () => 
   app = await launch();
   page = app.page;
   await openEditor();
-  assert.equal(await keyButton("ตัดที่ Playhead").innerText(), "Shift+K");
+  await keyIs("ตัดที่ Playhead", "Shift+K");
   await dialog().getByRole("button", { name: "คืนค่าเริ่มต้นทั้งหมด" }).click();
-  assert.equal(await keyButton("ตัดที่ Playhead").innerText(), "S");
-  await dialog().getByRole("button", { name: "บันทึก", exact: true }).click();
-  await dialog().getByText("ใช้ค่าเริ่มต้นทั้งหมด").waitFor();
+  await keyIs("ตัดที่ Playhead", "S");
+  await dialog().getByRole("button", { name: "เลิกคืนค่า" }).click();
+  await keyIs("ตัดที่ Playhead", "Shift+K");
+  await dialog().getByRole("button", { name: "คืนค่าเริ่มต้นทั้งหมด" }).click();
+  await keyIs("ตัดที่ Playhead", "S");
+  assert.deepEqual(await saved(), []);
+});
+
+test("categories are reached by keyboard and the last one is remembered", async () => {
+  const selected = () => dialog().getByRole("tab", { selected: true }).innerText();
+  await dialog().getByRole("tab", { name: "คีย์ลัด" }).click();
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await selected(), "พื้นที่และ Proxy");
+  await shot("settings-storage");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await selected(), "ทั่วไป");
+  const quality = dialog().getByRole("radiogroup", { name: "คุณภาพภาพขณะตัดต่อ" });
+  await quality.getByText("1/4").click();
+  assert.ok(await quality.getByRole("radio", { name: "1/4" }).isChecked());
+  await shot("settings-general");
+  for (const tab of ["ทั่วไป", "เสียงพากย์", "พื้นที่และ Proxy"]) {
+    await dialog().getByRole("tab", { name: tab, exact: true }).click();
+    const over = await dialog().getByRole("tabpanel").evaluate((p) => p.lastElementChild.scrollHeight - p.lastElementChild.clientHeight);
+    assert.ok(over <= 0, `${tab} needs no scrolling: ${over}`);
+  }
+  await page.keyboard.press("Escape");
+  await dialog().waitFor({ state: "detached" });
+  await page.keyboard.press("Control+Comma");
+  assert.equal(await selected(), "พื้นที่และ Proxy");
 });

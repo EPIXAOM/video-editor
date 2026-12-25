@@ -1,17 +1,22 @@
 import {
   ArrowLeftToLine, ArrowRightFromLine, FastForward, Rewind, ArrowRightToLine, AudioLines, BetweenVerticalStart, ClipboardPaste, ClipboardPlus,
-  ClipboardX, Copy, CopyPlus, Eraser, Film, PencilLine, SquareDashedMousePointer, ChevronFirst, ChevronLast, Clapperboard, FilePlus2, FoldHorizontal, FolderInput, FolderMinus, FolderOpen, FolderPlus, FolderSearch,
-  History, House, ImageDown, LayoutPanelLeft, Zap, ImagePlus, Import, Snowflake,
+  ClipboardX, Copy, CopyPlus, Eraser, Film, PencilLine, SquareDashedMousePointer, ChevronFirst, ChevronLast, Clapperboard, FilePlus2, FoldHorizontal, FolderInput, FolderMinus, FolderSync, Folders, FolderOpen, FolderPlus, FolderSearch,
+  Bookmark, Captions, Mic, History, House, ImageDown, LayoutPanelLeft, Zap, ImagePlus, Import, Snowflake,
   type LucideIcon, Magnet, Maximize, MoveHorizontal, Palette, Pause, Play, Rabbit, Redo2, RefreshCw, Replace, Save, SaveAll, Scissors, Settings, Settings2, SlidersVertical,
-  StepBack, StepForward, Trash2, Undo2, WandSparkles, ZoomIn, ZoomOut,
+  StepBack, StepForward, Link2, Unlink2, Trash2, Type, Undo2, WandSparkles, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { actions, setWorkspace, useApp } from "./stores/app";
 import { exporter, useExport } from "./stores/export";
 import { library } from "./stores/library";
 import { player, timelineEnd, usePlayer } from "./stores/player";
+import { markers } from "./stores/markers";
 import { preferences } from "./stores/preferences";
+import { subtitles } from "./stores/subtitles";
+import { texts } from "./stores/text";
+import { voice } from "./stores/voice";
 import { timelineView, useTimeline } from "./stores/timeline";
-import { clipEnd, clipUnder, copyItems, itemsSpan } from "./timeline/geometry";
+import { canLink } from "./timeline/sounds";
+import { allClips, clipEnd, clipUnder, copyItems, itemsSpan, linkedIds } from "./timeline/geometry";
 
 type State = ReturnType<typeof useApp.getState>;
 
@@ -33,6 +38,7 @@ const single = (s: State) => s.selection.size === 1;
 const menuTrack = (s: State) => s.view?.project.tracks.find((t) => t.id === useTimeline.getState().menuTrack);
 const chosenClips = (s: State) => s.clips.size > 0;
 const canPaste = (s: State) => s.view !== null && useTimeline.getState().clipboard.length > 0;
+const hasMarkers = (s: State) => (s.view?.project.markers?.length ?? 0) > 0;
 const hasClips = (s: State) => s.view?.project.tracks.some((t) => t.clips.length > 0) ?? false;
 
 function split() {
@@ -60,6 +66,20 @@ async function paste(insert: boolean, at = usePlayer.getState().frame) {
   const before = useApp.getState().view;
   await actions.editTimeline({ type: "paste", items, at, insert });
   if (useApp.getState().view !== before) player.seek(at + itemsSpan(items));
+}
+
+/** เลือกต่อเฉพาะ `keep` ถ้ายังเลือกทั้งชุด การลากครั้งถัดไปจะย้ายไปด้วยกันเหมือนยังไม่แยก */
+export async function unlink(clips: string[], keep: string[]) {
+  const before = useApp.getState().view;
+  await actions.editTimeline({ type: "unlink", clips });
+  if (useApp.getState().view !== before) useApp.setState({ clips: new Set(keep.length > 0 ? keep : clips.slice(0, 1)) });
+}
+
+async function link() {
+  const { view, clips } = useApp.getState();
+  await actions.editTimeline({ type: "link", clips: [...clips] });
+  const after = useApp.getState().view;
+  if (after && after !== view) useApp.setState({ clips: new Set([...clips].flatMap((id) => linkedIds(after.project, id))) });
 }
 
 function duplicate() {
@@ -113,7 +133,7 @@ export const commands = {
   },
   export: {
     label: "ส่งออก", icon: Clapperboard, key: { code: "KeyE", ctrl: true, text: "Ctrl+E" },
-    enabled: (s) => hasClips(s) && idle(s), run: exporter.open,
+    enabled: (s) => hasClips(s) && idle(s), run: () => exporter.open(),
   },
   import: {
     label: "นำเข้าไฟล์", icon: Import, key: { code: "KeyI", ctrl: true, text: "Ctrl+I" },
@@ -124,6 +144,23 @@ export const commands = {
     key: { code: "KeyI", ctrl: true, shift: true, text: "Ctrl+Shift+I" },
     enabled: (s) => inProject(s) && idle(s), run: () => void actions.importFolder(),
   },
+  newFolder: {
+    label: "สร้างโฟลเดอร์ใหม่", icon: FolderPlus,
+    enabled: (s) => inProject(s) && s.source === null, run: () => void actions.newFolder(),
+  },
+  renameFolder: {
+    label: "เปลี่ยนชื่อโฟลเดอร์", icon: PencilLine, key: { code: "F2", text: "F2" },
+    enabled: (s) => s.source === null && s.folders.size === 1,
+    run: () => useApp.setState({ namingFolder: [...useApp.getState().folders][0] ?? null }),
+  },
+  dissolveFolder: {
+    label: "ยุบโฟลเดอร์ (เก็บของข้างในไว้)", icon: Folders,
+    enabled: (s) => s.source === null && s.folders.size === 1,
+    run: () => {
+      const [folder] = useApp.getState().folders;
+      if (folder) void actions.editTimeline({ type: "dissolveFolder", folder });
+    },
+  },
   relink: {
     label: "ค้นหาไฟล์ที่ย้ายไป", icon: Replace,
     enabled: (s) => single(s) && s.missing.has([...s.selection][0] ?? ""),
@@ -133,7 +170,7 @@ export const commands = {
     },
   },
   addBin: {
-    label: "เพิ่ม Smart Bin (โฟลเดอร์ที่ให้โปรแกรมเฝ้าดู)", icon: FolderPlus,
+    label: "เพิ่ม Smart Bin (โฟลเดอร์ที่ให้โปรแกรมเฝ้าดู)", icon: FolderSync,
     enabled: () => true, run: () => void library.add(),
   },
   rescanBin: {
@@ -146,7 +183,7 @@ export const commands = {
   },
   addToProject: {
     label: "เพิ่มเข้าโปรเจกต์", icon: FilePlus2,
-    enabled: (s) => s.source !== null && s.selection.size > 0, run: () => void actions.addToProject(),
+    enabled: (s) => s.source !== null && s.selection.size + s.folders.size > 0, run: () => void actions.addToProject(),
   },
   makeProxy: {
     label: "สร้าง Proxy ให้เล่นลื่นขึ้น", icon: Rabbit,
@@ -170,7 +207,7 @@ export const commands = {
   },
   remove: {
     label: "นำออกจากโปรเจกต์", icon: Trash2, key: { code: "Delete", text: "Delete" },
-    enabled: (s) => s.source === null && s.selection.size > 0, run: () => void actions.removeSelected(),
+    enabled: (s) => s.source === null && s.selection.size + s.folders.size > 0, run: () => void actions.removeSelected(),
   },
   reveal: {
     label: "แสดงใน File Explorer", icon: FolderSearch,
@@ -220,6 +257,19 @@ export const commands = {
     label: "ลบคลิปและปิดช่องว่าง", icon: Eraser, key: { code: "Delete", shift: true, text: "Shift+Delete" },
     enabled: chosenClips,
     run: () => void actions.editTimeline({ type: "rippleDelete", clips: [...useApp.getState().clips] }),
+  },
+  unlinkSound: {
+    label: "แยกเสียงออกจากคลิป", icon: Unlink2, key: { code: "KeyL", ctrl: true, shift: true, text: "Ctrl+Shift+L" },
+    enabled: (s) => s.view !== null && allClips(s.view.project).some((c) => s.clips.has(c.id) && c.link !== null),
+    run: () => {
+      const { view, clips } = useApp.getState();
+      if (view) void unlink([...clips], allClips(view.project, "visual").filter((c) => clips.has(c.id)).map((c) => c.id));
+    },
+  },
+  linkSound: {
+    label: "รวมเสียงกลับเข้าคลิป", icon: Link2, key: { code: "KeyL", ctrl: true, text: "Ctrl+L" },
+    enabled: (s) => s.view !== null && canLink(s.view.project, s.clips),
+    run: () => void link(),
   },
   selectAllClips: {
     label: "เลือกทุกคลิป", icon: SquareDashedMousePointer, key: { code: "KeyA", ctrl: true, text: "Ctrl+A" },
@@ -315,6 +365,34 @@ export const commands = {
   rippleTrimEnd: {
     label: "ตัดท้ายคลิปจาก Playhead และปิดช่องว่าง", icon: ArrowRightFromLine, key: { code: "KeyW", text: "W" },
     enabled: hasClips, run: () => rippleTrim("end"),
+  },
+  addText: {
+    label: "เพิ่มข้อความที่ Playhead", icon: Type, key: { code: "KeyT", text: "T" },
+    enabled: inProject, run: () => void texts.addPlain(),
+  },
+  recordVoice: {
+    label: "อัดเสียงพากย์", icon: Mic, key: { code: "KeyR", text: "R" },
+    enabled: inProject, run: voice.open,
+  },
+  addSubtitle: {
+    label: "เพิ่มคำบรรยายที่ Playhead", icon: Captions, key: { code: "KeyT", shift: true, text: "Shift+T" },
+    enabled: inProject, run: () => void subtitles.addAtPlayhead(),
+  },
+  importSubtitles: {
+    label: "นำเข้าคำบรรยาย SRT หรือ WebVTT", icon: Import,
+    enabled: inProject, run: () => void subtitles.import(),
+  },
+  addMarker: {
+    label: "ปัก Marker ที่ Playhead", icon: Bookmark, key: { code: "KeyM", text: "M" },
+    enabled: inProject, run: markers.addAtPlayhead,
+  },
+  previousMarker: {
+    label: "ไป Marker ก่อนหน้า", icon: ChevronFirst, key: { code: "ArrowLeft", shift: true, text: "Shift+←" }, repeat: true,
+    enabled: hasMarkers, run: () => markers.jump(-1),
+  },
+  nextMarker: {
+    label: "ไป Marker ถัดไป", icon: ChevronLast, key: { code: "ArrowRight", shift: true, text: "Shift+→" }, repeat: true,
+    enabled: hasMarkers, run: () => markers.jump(1),
   },
   addVisualTrack: {
     label: "เพิ่ม track ภาพ", icon: Film,

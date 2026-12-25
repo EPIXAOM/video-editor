@@ -1,16 +1,29 @@
 use crate::audio::FilterId;
 use crate::edit::{self, TimelineCommand};
 use crate::effect::EffectId;
+use crate::folder::{self, FolderId};
+use crate::marker::MarkerId;
 use crate::media::{MediaId, MediaRef, same_path};
 use crate::project::SettingsError;
 use crate::timeline::{ClipId, TrackId, available_frames};
 use crate::{Project, Settings, retime};
+use std::collections::HashSet;
 
 /// ทางเดียวที่แก้ Project ได้
 #[derive(Debug, Clone)]
 pub enum Command {
     AddMedia(Vec<MediaRef>),
     RemoveMedia(Vec<MediaId>),
+    /// นำไฟล์ และโฟลเดอร์พร้อมทุกอย่างข้างใน ออกด้วยกัน
+    RemoveItems {
+        media: Vec<MediaId>,
+        folders: Vec<FolderId>,
+    },
+    /// จัดไฟล์ที่นำเข้าลงโฟลเดอร์ตามชื่อแต่ละชั้น
+    FileMedia {
+        into: Option<FolderId>,
+        items: Vec<(Vec<String>, MediaId)>,
+    },
     /// เปลี่ยนไฟล์ของรายการที่มี id เดียวกัน เช่นเมื่อไฟล์ถูกย้าย
     Relink(Vec<MediaRef>),
     /// ถ้าอัตราเฟรมเปลี่ยน คลิปทุกตัวจะอยู่ ณ เวลาเดิมให้ใกล้ที่สุด
@@ -60,6 +73,28 @@ pub enum EditError {
     TooManyFilters,
     #[error("the effect has no value named {0}")]
     UnknownParam(String),
+    #[error("clip {0} is not a text clip")]
+    NotText(ClipId),
+    #[error("the file has no such audio track")]
+    NoSuchSound,
+    #[error("there is no detached sound of the same file to link")]
+    NothingToLink,
+    #[error("another clip is in the way of the sound")]
+    SoundBlocked,
+    #[error("marker {0} does not exist")]
+    UnknownMarker(MarkerId),
+    #[error("too many markers")]
+    TooManyMarkers,
+    #[error("too many subtitles")]
+    TooManyCues,
+    #[error("folder {0} does not exist")]
+    UnknownFolder(FolderId),
+    #[error("folder names must not be empty")]
+    BadFolderName,
+    #[error("a folder cannot go inside itself")]
+    FolderInItself,
+    #[error("too many folders")]
+    TooManyFolders,
     #[error("the command changes nothing")]
     NoChange,
 }
@@ -85,19 +120,9 @@ impl Command {
                     }
                 }
             }
-            Self::RemoveMedia(ids) => {
-                if let Some(&id) = ids.iter().find(|&&id| next.find_media(id).is_none()) {
-                    return Err(EditError::UnknownMedia(id));
-                }
-                let used = |id: &&MediaId| {
-                    let mut clips = next.tracks.iter().flat_map(|t| &t.clips);
-                    clips.any(|c| c.media_id == **id)
-                };
-                if let Some(&id) = ids.iter().find(used) {
-                    return Err(EditError::MediaInUse(id));
-                }
-                next.media.retain(|m| !ids.contains(&m.id));
-            }
+            Self::RemoveMedia(ids) => remove_media(next, &ids)?,
+            Self::RemoveItems { media, folders } => folder::remove(next, media, &folders)?,
+            Self::FileMedia { into, items } => folder::file(next, into, items)?,
             Self::Relink(items) => {
                 for item in items {
                     relink(next, item)?;
@@ -116,6 +141,24 @@ impl Command {
     }
 }
 
+pub(crate) fn remove_media(project: &mut Project, ids: &[MediaId]) -> Result<(), EditError> {
+    let known: HashSet<MediaId> = project.media.iter().map(|m| m.id).collect();
+    if let Some(&id) = ids.iter().find(|id| !known.contains(id)) {
+        return Err(EditError::UnknownMedia(id));
+    }
+    let clips = project.tracks.iter().flat_map(|t| &t.clips);
+    let used: HashSet<MediaId> = clips.map(|c| c.media_id).collect();
+    if let Some(&id) = ids.iter().find(|id| used.contains(id)) {
+        return Err(EditError::MediaInUse(id));
+    }
+    let gone: HashSet<MediaId> = ids.iter().copied().collect();
+    project.media.retain(|m| !gone.contains(&m.id));
+    for folder in &mut project.folders {
+        folder.media.retain(|id| !gone.contains(id));
+    }
+    Ok(())
+}
+
 fn relink(project: &mut Project, item: MediaRef) -> Result<(), EditError> {
     let id = item.id;
     let rate = project.settings.frame_rate;
@@ -123,13 +166,16 @@ fn relink(project: &mut Project, item: MediaRef) -> Result<(), EditError> {
     let long_enough = clips
         .filter(|c| c.media_id == id)
         .all(|c| c.duration <= available_frames(&item, c.source_in, c.speed, rate));
+    let sounds = project.tracks.iter().flat_map(|t| &t.clips);
+    let sounds = sounds.filter(|c| c.media_id == id).map(|c| c.sound).max();
+    let enough_sounds = sounds.is_none_or(|s| s == 0 || s < item.info.sound_count());
     let media = project.media.iter_mut().find(|m| m.id == id);
     let media = media.ok_or(EditError::UnknownMedia(id))?;
     let (old, new) = (&media.info, &item.info);
     let same_kind = old.kind == new.kind
         && new.video.is_some() >= old.video.is_some()
         && new.audio.is_some() >= old.audio.is_some();
-    if !same_kind || !long_enough {
+    if !same_kind || !long_enough || !enough_sounds {
         return Err(EditError::DoesNotFit(id));
     }
     *media = item;

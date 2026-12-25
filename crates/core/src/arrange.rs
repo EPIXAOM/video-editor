@@ -3,11 +3,10 @@
 
 use crate::edit::{
     Edge, Group, PasteItem, is_free, locked_error, put_group, shift, split, take_group,
+    without_motion,
 };
-use crate::media::MediaKind;
 use crate::timeline::{
-    Clip, ClipId, Frame, NORMAL_SPEED, SPEED_RANGE, Track, TrackKind, at_normal, available_frames,
-    full_volume,
+    Clip, ClipId, Frame, NORMAL_SPEED, SPEED_RANGE, Track, TrackKind, at_normal, full_volume,
 };
 use crate::transform::Transform;
 use crate::transition::Transitions;
@@ -16,12 +15,11 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 fn is_still(project: &Project, clip: &Clip) -> bool {
-    let media = project.find_media(clip.media_id);
-    media.is_some_and(|m| m.info.kind == MediaKind::Image)
+    project.source_of(clip).is_ok_and(|s| s.is_still())
 }
 
 /// ส่วนของคลิปที่เหลือเมื่อเอาช่วง [a, b) ออก ส่วนซ้ายใช้ id เดิม
-fn cut_out(project: &Project, clip: &Clip, a: Frame, b: Frame) -> [Option<Clip>; 2] {
+pub(crate) fn cut_out(project: &Project, clip: &Clip, a: Frame, b: Frame) -> [Option<Clip>; 2] {
     let rate = project.settings.frame_rate;
     let left = (clip.start < a).then(|| Clip {
         duration: a.min(clip.end()) - clip.start,
@@ -30,6 +28,7 @@ fn cut_out(project: &Project, clip: &Clip, a: Frame, b: Frame) -> [Option<Clip>;
             end: None,
             ..clip.transitions.clone()
         },
+        text: without_motion(clip, Edge::End),
         ..clip.clone()
     });
     let right = (clip.end() > b).then(|| {
@@ -53,6 +52,7 @@ fn cut_out(project: &Project, clip: &Clip, a: Frame, b: Frame) -> [Option<Clip>;
                 start: None,
                 ..clip.transitions.clone()
             },
+            text: without_motion(clip, Edge::Start),
             ..clip.clone()
         };
         right.shift_keyframes(skipped);
@@ -87,11 +87,14 @@ fn clear_range(
         }
         let group = take_group(project, id)?;
         let whole = group.iter().all(|(i, _)| targets.contains(i));
+        // ภาพกับเสียงแทร็กอื่นที่ไม่ถูกทับยังลิงก์กันต่อ
+        let kept = group.iter().filter(|(i, _)| !targets.contains(i)).count();
         let links = [Uuid::new_v4(), Uuid::new_v4()];
         let mut pieces = Vec::new();
         for (index, clip) in group {
             if !targets.contains(&index) {
-                pieces.push((index, Clip { link: None, ..clip }));
+                let link = clip.link.filter(|_| kept > 1);
+                pieces.push((index, Clip { link, ..clip }));
                 continue;
             }
             for (side, piece) in cut_out(project, &clip, a, b).into_iter().enumerate() {
@@ -164,13 +167,11 @@ pub(crate) fn ripple_trim(
     let rate = project.settings.frame_rate;
     let mut group = take_group(project, id)?;
     let clip = group[0].1.clone();
-    let media = project
-        .find_media(clip.media_id)
-        .ok_or(EditError::UnknownMedia(clip.media_id))?;
-    let still = media.info.kind == MediaKind::Image;
+    let source = project.source_of(&clip)?;
+    let still = source.is_still();
     let (source_in, duration, cut) = match edge {
         Edge::End => {
-            let most = available_frames(media, clip.source_in, clip.speed, rate);
+            let most = source.available(clip.source_in, clip.speed, rate);
             (clip.source_in, (to - clip.start).min(most).max(1), 0)
         }
         Edge::Start => {
@@ -186,13 +187,13 @@ pub(crate) fn ripple_trim(
             } else {
                 Ticks((clip.source_in.0 + clip.source_span(cut, rate).0).max(0))
             };
-            let most = available_frames(media, source_in, clip.speed, rate);
+            let most = source.available(source_in, clip.speed, rate);
             (source_in, (clip.duration - cut).min(most).max(1), cut)
         }
     };
     // เร็วมากจนเนื้อหาที่เหลือไม่ถึงหนึ่งเฟรม
-    if duration > available_frames(media, source_in, clip.speed, rate) {
-        return Err(EditError::DoesNotFit(media.id));
+    if duration > source.available(source_in, clip.speed, rate) {
+        return Err(EditError::DoesNotFit(clip.media_id));
     }
     let (old_end, new_end) = (clip.end(), clip.start + duration);
     if new_end > old_end {
@@ -261,22 +262,18 @@ pub(crate) fn paste(
         if track.locked {
             return Err(EditError::Locked(track.id));
         }
-        let media = project
-            .find_media(item.media)
-            .ok_or(EditError::UnknownMedia(item.media))?;
-        let usable = match track.kind {
-            TrackKind::Visual => media.info.video.is_some(),
-            TrackKind::Audio => media.info.audio.is_some(),
-        };
+        let source = project.source(item.media, item.text.is_some())?;
+        let text_ok = item.text.as_ref().is_none_or(|t| t.check());
         let visual = track.kind == TrackKind::Visual;
-        if !usable
+        if !source.fits(track.kind, item.sound)
+            || !text_ok
             || !crate::timeline::visuals_ok(&item.transform, &item.effects, &item.transitions)
         {
             return Err(EditError::WrongTrack);
         }
-        let speed_ok = SPEED_RANGE.contains(&item.speed)
-            && (media.info.kind != MediaKind::Image || item.speed == NORMAL_SPEED);
-        let fits = item.duration <= available_frames(media, item.source_in, item.speed, rate);
+        let speed_ok =
+            SPEED_RANGE.contains(&item.speed) && (!source.is_still() || item.speed == NORMAL_SPEED);
+        let fits = item.duration <= source.available(item.source_in, item.speed, rate);
         if item.duration < 1 || item.offset < 0 || item.source_in < Ticks(0) || !fits || !speed_ok {
             return Err(EditError::DoesNotFit(item.media));
         }
@@ -285,12 +282,19 @@ pub(crate) fn paste(
             .map(|old| *links.entry(old).or_insert_with(Uuid::new_v4));
         let clip = Clip {
             id: Uuid::new_v4(),
-            media_id: item.media,
+            media_id: if item.text.is_some() {
+                Uuid::nil()
+            } else {
+                item.media
+            },
+            sound: item.sound,
+            text: item.text.clone(),
             start: at + item.offset,
             duration: item.duration,
             source_in: item.source_in,
             speed: item.speed,
-            link,
+            // ข้อความไม่มีเสียงให้ลิงก์
+            link: link.filter(|_| item.text.is_none()),
             // คลิปเสียงไม่มีค่าภาพ
             transform: if visual {
                 item.transform.clone()

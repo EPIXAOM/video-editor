@@ -1,6 +1,5 @@
 import { TriangleAlert } from "lucide-react";
-import { useMemo } from "react";
-import { CommandButton } from "../components/Button";
+import { type ReactNode, useMemo } from "react";
 import type { MediaRef } from "../generated/MediaRef";
 import { fileName, formatFrameRate } from "../services/format";
 import { useApp } from "../stores/app";
@@ -9,33 +8,30 @@ import { type Filter, NO_FILTER } from "./mediaList";
 
 const SELECT = "h-9 min-w-0 flex-1 rounded-md border border-line bg-base-bg px-2 text-sm";
 
-/** เลือกว่าจะดูไฟล์ในโปรเจกต์หรือใน Smart Bin */
-export function SourceBar() {
+/** เลือกว่าจะดูไฟล์ในโปรเจกต์หรือใน Smart Bin ช่องเลือกแสดงเมื่อมี Smart Bin แล้วเท่านั้น */
+export function SourceBar({ before, after }: { before: ReactNode; after: ReactNode }) {
   const count = useApp((s) => s.view?.project.media.length ?? 0);
   const bins = useApp((s) => s.bins);
   const source = useApp((s) => s.source);
   const bin = bins.find((b) => b.id === source);
   return (
     <>
-      <div className="flex items-center gap-1 border-b border-line p-2">
-        <select
+      <div className="flex items-center gap-1 p-2">
+        {before}
+        {bins.length === 0 ? <span className="flex-1" /> : <select
           value={source ?? ""} aria-label="แหล่งไฟล์" title={bin?.path ?? "แหล่งไฟล์"} className={SELECT}
           onChange={(e) => library.show(e.target.value || null)}
         >
           <option value="">{`ไฟล์ในโปรเจกต์ (${count})`}</option>
-          {bins.length > 0 && (
-            <optgroup label="Smart Bin">
-              {bins.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {`${fileName(b.path) || b.path} ${b.missing ? "(ไม่พบโฟลเดอร์)" : `(${b.count})`}`}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
-        <CommandButton id="addBin" />
-        {bin && <CommandButton id="rescanBin" />}
-        {bin && <CommandButton id="removeBin" />}
+          <optgroup label="Smart Bin">
+            {bins.map((b) => (
+              <option key={b.id} value={b.id}>
+                {`${fileName(b.path) || b.path} ${b.missing ? "(ไม่พบโฟลเดอร์)" : `(${b.count})`}`}
+              </option>
+            ))}
+          </optgroup>
+        </select>}
+        {after}
       </div>
       {bin && (bin.pending > 0 || bin.unreadable > 0 || bin.tooMany) && (
         <p role="status" className="flex items-start gap-2 border-b border-line px-3 py-2 text-xs text-muted">

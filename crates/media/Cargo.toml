@@ -8,6 +8,7 @@ publish.workspace = true
 ve-audio.workspace = true
 ve-core.workspace = true
 ve-render.workspace = true
+ve-text.workspace = true
 sha2 = "0.11.3"
 uuid.workspace = true
 serde.workspace = true

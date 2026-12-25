@@ -16,6 +16,10 @@ locked: boolean,
  */
 hidden: boolean, 
 /**
+ * track ภาพที่เก็บคำบรรยาย แสดงเป็นรายการให้แก้ และส่งออกเป็น SRT ได้
+ */
+subtitles?: boolean, 
+/**
  * ใช้กับ track เสียง
  */
 muted: boolean, 

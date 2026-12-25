@@ -1,8 +1,8 @@
-import { expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import type { Clip } from "../generated/Clip";
 import type { Project } from "../generated/Project";
 import {
-  clipUnder, copyItems, formatTimecode, itemsSpan, linkedIds, moveMarker, placeMarker, rulerStep, snap,
+  clipName, clipUnder, copyItems, formatTimecode, itemsSpan, linkedIds, moveMarker, placeMarker, rulerStep, snap, parseTimecode, markerName,
 } from "./geometry";
 
 const FPS30 = { num: 30, den: 1 };
@@ -67,4 +67,30 @@ test("keyboard ripple trim prefers the chosen clip under the playhead", () => {
   expect(clipUnder(project, 50, new Set())?.id).toBe("a");
   expect(clipUnder(project, 50, new Set(["a2"]))?.id).toBe("a2");
   expect(clipUnder(project, 400, new Set())).toBeUndefined();
+});
+
+test("a text clip is named after its first line and is copied with its style", () => {
+  const text = { content: "\n  ที่ น้ำ \nกู้", bold: true } as NonNullable<Clip["text"]>;
+  const title: Clip = { ...clip("t", 10, 50), text };
+  const written = { media: [], tracks: [{ id: "v", kind: "visual", clips: [title] }] } as unknown as Project;
+  expect(clipName(written, title)).toBe("ที่ น้ำ");
+  expect(clipName(written, { ...title, text: { ...text, content: " " } })).toBe("(ข้อความว่าง)");
+  expect(copyItems(written, new Set(["t"]))[0]?.text).toEqual(text);
+});
+
+describe("timecode and markers", () => {
+  const rate = { num: 30000, den: 1001 };
+
+  it("reads back what it shows, and fills from the smallest unit", () => {
+    for (const frame of [0, 29, 30, 1799, 108_000, 987_654]) expect(parseTimecode(formatTimecode(frame, rate), rate)).toBe(frame);
+    expect(parseTimecode("5:12", rate)).toBe(162);
+    expect(parseTimecode(" 1:00:00 ", rate)).toBe(1800);
+    for (const bad of ["", "a", "1:-2", "1:2:3:4:5", "1::2"]) expect(parseTimecode(bad, rate)).toBeNull();
+  });
+
+  it("names markers by their place in time unless they have a name", () => {
+    const marker = (id: string, length: number, name = "") => ({ id, start: 0, length, name, color: "blue" }) as const;
+    const all = [marker("a", 0), marker("b", 30), marker("c", 0, "จุดพีค")];
+    expect(all.map((m) => markerName(m, all))).toEqual(["Marker 1", "ช่วง 2", "จุดพีค"]);
+  });
 });

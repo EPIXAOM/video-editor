@@ -8,7 +8,7 @@ interface TimelineStore {
   scale: number;
   snapping: boolean;
   /** ไฟล์ที่กำลังลากจากรายการสื่อ พร้อมตำแหน่งเมาส์ */
-  mediaDrag: { ids: string[]; x: number; y: number } | null;
+  mediaDrag: { ids: string[]; folders: number; x: number; y: number; /** โฟลเดอร์ใต้เมาส์ "" คือชั้นนอกสุด */ over: string | null } | null;
   /** ความสูงของ track ที่ผู้ใช้ปรับ เป็นพิกเซล */
   heights: Record<string, number>;
   /** track ที่คลิกขวาล่าสุด ใช้กับคำสั่งในเมนู */

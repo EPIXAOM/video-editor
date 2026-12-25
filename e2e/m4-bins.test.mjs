@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { answerDialog, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, ffmpeg, fromMenu, launch, resetWork, work } from "./driver.mjs";
 
 const source = join(work, "ต้นฉบับ");
 const camera = join(work, "กล้อง 📷");
@@ -47,7 +47,7 @@ after(() => app?.crash());
 
 test("a new file shows up by itself within 5 seconds and is not copied", async () => {
   answerDialog(camera);
-  await page.getByRole("button", { name: /^เพิ่ม Smart Bin/ }).first().click();
+  await fromMenu(page, "เพิ่ม", /^เพิ่ม Smart Bin/);
   await bin().getByText("ยังไม่มีไฟล์วิดีโอ เสียง หรือภาพ").waitFor();
   const before = size(join(work, "data"));
   copyFileSync(join(source, "ทะเล.mp4"), join(camera, "ทะเล.mp4"));
@@ -66,7 +66,7 @@ test("files are found with filters", async () => {
   copyFileSync(join(source, "ภูเขา.mp4"), join(camera, "วันที่ 2", "ภูเขา.mp4"));
   copyFileSync(join(source, "คลื่น.wav"), join(camera, "คลื่น.wav"));
   await shown(3);
-  await button("ตัวกรอง").click();
+  await fromMenu(page, "มุมมอง", "แสดงตัวกรอง");
   await page.getByLabel("ชนิด", { exact: true }).selectOption("video");
   await shown(2);
   await page.getByLabel("ความละเอียด").selectOption("fhd");
@@ -81,7 +81,7 @@ test("files are found with filters", async () => {
   await bin().getByText("ไม่มีไฟล์ที่ตรงกับคำค้นหาและตัวกรอง").waitFor();
   await button("ล้างคำค้นหาและตัวกรอง").click();
   await shown(3);
-  await button("ตัวกรอง").click();
+  await fromMenu(page, "มุมมอง", "แสดงตัวกรอง");
 });
 
 test("a bin file goes straight to the timeline and undoes in one step", async () => {
@@ -93,6 +93,12 @@ test("a bin file goes straight to the timeline and undoes in one step", async ()
   await where().getByRole("option", { name: "ไฟล์ในโปรเจกต์ (0)" }).waitFor({ state: "attached" });
   await page.keyboard.press("Control+Y");
 
+  // โฟลเดอร์ย่อยเปิดเข้าไปทีละชั้น เหมือนที่เห็นใน Explorer
+  await button("โฟลเดอร์ วันที่ 2").dblclick();
+  await shown(1);
+  const crumbs = page.getByRole("navigation", { name: "ตำแหน่งโฟลเดอร์" });
+  assert.deepEqual(await crumbs.getByRole("button").allTextContents(), ["กล้อง 📷", "วันที่ 2"]);
+  if (process.env.VE_SHOTS) await page.screenshot({ path: join(process.env.VE_SHOTS, "bin-folder.png") });
   const from = await tile("ภูเขา").boundingBox();
   const track = await clips().first().boundingBox();
   await page.mouse.move(from.x + 40, from.y + 30);
@@ -102,6 +108,7 @@ test("a bin file goes straight to the timeline and undoes in one step", async ()
   await page.mouse.up();
   await page.waitForFunction(() => document.querySelectorAll("[role=option][data-start]").length === 2);
 
+  await crumbs.getByRole("button", { name: "กล้อง 📷" }).click();
   await tile("คลื่น").click();
   await button("เพิ่มเข้าโปรเจกต์").click();
   await status("เพิ่ม 1 ไฟล์เข้าโปรเจกต์");
@@ -109,6 +116,60 @@ test("a bin file goes straight to the timeline and undoes in one step", async ()
   await status("มีในโปรเจกต์อยู่แล้ว");
   await where().selectOption({ label: "ไฟล์ในโปรเจกต์ (3)" });
   await inProject().waitFor();
+  await shown(3);
+});
+
+const pin = (name) => button(`เปิด ${name} ที่ปักไว้`);
+
+test("bin folders are pinned next to project folders", async () => {
+  await where().selectOption({ label: "กล้อง 📷 (3)" });
+  await button("โฟลเดอร์ วันที่ 2").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "ปักโฟลเดอร์ไว้บนแถบ" }).click();
+  await pin("วันที่ 2").waitFor();
+  const box = await bin().boundingBox();
+  await page.mouse.click(box.x + 5, box.y + box.height - 80, { button: "right" });
+  await page.getByRole("menuitem", { name: "ปักโฟลเดอร์ไว้บนแถบ" }).click();
+  await pin("กล้อง 📷").waitFor();
+  await where().selectOption({ label: "ไฟล์ในโปรเจกต์ (3)" });
+  await inProject().waitFor();
+  await pin("วันที่ 2").click();
+  await tile("ภูเขา").waitFor();
+  await shown(1);
+  if (process.env.VE_SHOTS) await page.screenshot({ path: join(process.env.VE_SHOTS, "bin-pins.png") });
+  await pin("กล้อง 📷").click();
+  await shown(3);
+});
+
+test("a bin folder is added to the project with its subfolders", async () => {
+  mkdirSync(join(camera, "งานแต่ง", "พิธี"), { recursive: true });
+  copyFileSync(join(source, "คลื่น.wav"), join(camera, "งานแต่ง", "เพลง.wav"));
+  copyFileSync(join(source, "คลื่น.wav"), join(camera, "งานแต่ง", "พิธี", "เสียงพูด.wav"));
+  await where().selectOption({ label: "กล้อง 📷 (5)" });
+  const wedding = button("โฟลเดอร์ งานแต่ง");
+  await wedding.getByText("2 ไฟล์ · 1 โฟลเดอร์").waitFor();
+  if (process.env.VE_SHOTS) await page.screenshot({ path: join(process.env.VE_SHOTS, "bin-root.png") });
+  await wedding.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "เพิ่มเข้าโปรเจกต์" }).click();
+  await status("เพิ่ม 2 ไฟล์เข้าโปรเจกต์");
+  await where().selectOption({ label: "ไฟล์ในโปรเจกต์ (5)" });
+  await shown(4);
+  await button("โฟลเดอร์ งานแต่ง").dblclick();
+  await button("โฟลเดอร์ พิธี").getByText("1 ไฟล์").waitFor();
+  await inProject().locator("li button", { hasText: "เพลง.wav" }).waitFor();
+
+  // โฟลเดอร์ที่เปิดอยู่หายไปจากดิสก์ กลับไปชั้นนอกที่ยังมีอยู่ และโปรเจกต์ยังอยู่โฟลเดอร์เดิม
+  await where().selectOption({ label: "กล้อง 📷 (5)" });
+  await button("โฟลเดอร์ งานแต่ง").dblclick();
+  await button("โฟลเดอร์ พิธี").dblclick();
+  await tile("เสียงพูด").waitFor();
+  rmSync(join(camera, "งานแต่ง", "พิธี"), { recursive: true });
+  await tile("เพลง").waitFor();
+  await shown(1);
+  await where().selectOption({ label: "ไฟล์ในโปรเจกต์ (5)" });
+  await button("โฟลเดอร์ พิธี").waitFor();
+  rmSync(join(camera, "งานแต่ง"), { recursive: true });
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Control+Z");
   await shown(3);
 });
 
@@ -137,7 +198,7 @@ test("a folder that disappears is explained and comes back", async () => {
 
 test("a large folder does not delay a new file elsewhere", async () => {
   answerDialog(many);
-  await page.getByRole("button", { name: /^เพิ่ม Smart Bin/ }).first().click();
+  await fromMenu(page, "เพิ่ม", /^เพิ่ม Smart Bin/);
   await bin().getByText(/กำลังอ่านอีก/).waitFor();
   await page.screenshot({ path: join(work, "scanning.png") });
   copyFileSync(join(source, "คลื่น.wav"), join(camera, "ใหม่.wav"));
@@ -159,7 +220,16 @@ test("bins are remembered after a restart, and removing one keeps the files", as
   await shown(1500);
   console.log(`เปิดครั้งต่อไปแสดงใน ${(performance.now() - started).toFixed(0)} ms`);
   assert.equal(await bin().getByText(/กำลังอ่านอีก/).count(), 0, "nothing is read again");
-  await button("นำโฟลเดอร์ออกจาก Smart Bin").click();
+  // ปุ่มที่ปักไว้ยังอยู่ และโฟลเดอร์ที่ไม่มีไฟล์แล้วพาไปชั้นนอกพร้อมบอกเหตุผล
+  await pin("วันที่ 2").click();
+  await status("ไม่พบโฟลเดอร์ “วันที่ 2” ในเครื่องแล้ว");
+  await tile("ทะเล").waitFor();
+  await fromMenu(page, "เพิ่ม", "นำโฟลเดอร์ออกจาก Smart Bin");
+  await pin("วันที่ 2").waitFor({ state: "detached" });
+  assert.equal(await pin("กล้อง 📷").count(), 0);
+  await where().selectOption({ label: "เยอะ (1500)" });
+  await shown(1500);
+  await fromMenu(page, "เพิ่ม", "นำโฟลเดอร์ออกจาก Smart Bin");
   await status("ไฟล์ในเครื่องยังอยู่ครบ");
   assert.equal(await where().getByRole("option", { name: /เยอะ/ }).count(), 0);
   assert.equal(readdirSync(many).length, 1500);

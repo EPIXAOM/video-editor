@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { answerDialog, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, clipTab, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
 
 const project = join(work, "เสียง.veproj");
 let app;
@@ -181,9 +181,17 @@ test("filters: add, adjust, preset, reorder, disable, reset and remove", async (
 
 test("six built-in presets, and your own can be saved, renamed and deleted", async () => {
   const presets = page.locator("section[aria-label='Preset เสียง']");
+  const chain = () =>
+    page.evaluate(async () => {
+      const { project } = await window.__TAURI_INTERNALS__.invoke("session_view");
+      return project.tracks.flatMap((t) => t.filters.map((f) => f.id)).join();
+    });
   for (const name of ["Voice Clear", "Voice Gaming", "Podcast", "Streaming", "Noise Reduction", "Music Enhancement"]) {
+    // ทุกครั้งที่ใช้ Preset ได้ Filter id ใหม่ จำนวนอย่างเดียวบอกไม่ได้ว่าหน้าจอเปลี่ยนแล้ว
+    const [before, old] = [await chain(), await names()];
     await button(name, presets).click();
-    await waitFor(async () => (await names()).length > 1 || name === "Noise Reduction", name);
+    await waitFor(async () => (await chain()) !== before, name);
+    await waitFor(async () => (await names()).join() !== old.join(), `${name} is shown`);
   }
   const music = await names();
   await field("แทน Filter เดิม", presets).uncheck();
@@ -242,8 +250,16 @@ test("clip volume with keyframes, and crossfades that follow the picture", async
 
   await page.keyboard.press("Control+Digit1");
   const sounds = () => page.locator("[data-sound-transition]").evaluateAll((all) => all.map((m) => m.dataset.soundTransition));
+  await clipTab(page, "ภาพ");
+  await field("ความเร็วคลิป (%)").waitFor();
+  assert.equal(await field("ตัดขอบซ้าย (%)").isVisible(), false, "cropping is folded away");
+  await page.getByText("ตัดขอบ", { exact: true }).click();
+  await field("ตัดขอบซ้าย (%)").waitFor();
+  await shot("clip-visual");
+  await clipTab(page, "เอฟเฟกต์");
   await field("Transition ท้ายคลิป").selectOption("wipe");
   await waitFor(async () => (await sounds()).join() === "crossDissolve", "the sound crossfades too");
+  await clipTab(page, "เสียง");
   await field("Transition ท้ายเสียง").scrollIntoViewIfNeeded();
   assert.deepEqual(await field("Transition ท้ายเสียง").locator("option").allTextContents(), ["ไม่มี", "Crossfade", "Fade Out"]);
   await shot("audio-crossfade");
@@ -260,7 +276,7 @@ test("everything survives saving, and a file from the previous version opens unc
   await page.keyboard.press("Control+S");
   await page.getByText("บันทึกแล้ว").waitFor();
   const saved = JSON.parse(readFileSync(project, "utf8"));
-  assert.equal(saved.schemaVersion, 7);
+  assert.equal(saved.schemaVersion, 11);
   const text = JSON.stringify(saved);
   assert.ok(text.includes('"master"') && text.includes('"compressor"'));
   // ไฟล์แบบ v6: ไม่มีค่าใหม่ใด ๆ

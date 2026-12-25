@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod asset_commands;
 mod audio_commands;
 mod diagnostics;
 mod dialogs;
@@ -13,7 +14,10 @@ mod media_commands;
 mod preferences;
 mod project_commands;
 mod state;
+mod subtitle_commands;
+mod text_commands;
 mod timeline_commands;
+mod voice_commands;
 
 use state::AppState;
 use std::path::{Path, PathBuf};
@@ -183,6 +187,9 @@ fn main() {
             preferences::set_preferences,
             preferences::cache_size,
             preferences::clear_cache,
+            asset_commands::project_assets,
+            asset_commands::asset_content,
+            asset_commands::recycle_assets,
             preferences::proxy_attach,
             preferences::make_proxies,
             preferences::cancel_proxies,
@@ -201,7 +208,13 @@ fn main() {
             timeline_commands::player_pause,
             timeline_commands::player_seek,
             export_commands::pick_export_path,
-            export_commands::export_estimate,
+            export_commands::export_plan,
+            export_commands::export_presets,
+            export_commands::save_export_preset,
+            export_commands::rename_export_preset,
+            export_commands::delete_export_preset,
+            export_commands::write_export_preset,
+            export_commands::import_export_preset,
             export_commands::export_video,
             export_commands::cancel_export,
             export_commands::show_export,
@@ -215,12 +228,29 @@ fn main() {
             effect_commands::delete_preset,
             effect_commands::export_preset,
             effect_commands::import_preset,
+            text_commands::titles,
+            text_commands::save_title,
+            text_commands::rename_title,
+            text_commands::delete_title,
+            text_commands::font_families,
+            text_commands::missing_fonts,
+            text_commands::measure_text,
             audio_commands::audio_catalog,
             audio_commands::audio_presets,
             audio_commands::save_audio_preset,
             audio_commands::rename_audio_preset,
             audio_commands::delete_audio_preset,
             audio_commands::filter_response,
+            subtitle_commands::subtitle_style,
+            subtitle_commands::import_subtitles,
+            subtitle_commands::export_subtitles,
+            voice_commands::microphones,
+            voice_commands::voice_open,
+            voice_commands::voice_status,
+            voice_commands::voice_start,
+            voice_commands::voice_cancel,
+            voice_commands::voice_stop,
+            voice_commands::voice_close,
         ])
         .build(tauri::generate_context!());
     match app {

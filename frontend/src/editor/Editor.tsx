@@ -1,3 +1,4 @@
+import { type ReactNode, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { CommandButton } from "../components/Button";
 import { type CommandId, commands } from "../commands";
@@ -5,12 +6,15 @@ import { browserMedia, useApp, type Workspace } from "../stores/app";
 import { FilterPanel } from "../audio/FilterPanel";
 import { Mixer } from "../audio/Mixer";
 import { ColorPanel } from "../color/ColorPanel";
+import { KeyframePanel } from "../motion/KeyframePanel";
 import { Monitor } from "../preview/Monitor";
 import { Timeline } from "../timeline/Timeline";
 import { EffectBrowser } from "./EffectBrowser";
 import { Inspector } from "./Inspector";
 import { MediaBrowser } from "./MediaBrowser";
 import { PresetDialogs } from "./PresetDialogs";
+import { SubtitlePanel } from "./SubtitlePanel";
+import { TitleBrowser } from "./TitleBrowser";
 
 const BAR = "bg-line hover:bg-muted focus-visible:bg-accent";
 
@@ -19,21 +23,49 @@ export function Editor() {
   return (
     <>
       <Toolbar />
-      {workspace === "cut" ? <CutLayout /> : workspace === "color" ? <ColorLayout /> : workspace === "audio" ? <AudioLayout /> : <EditLayout effects={workspace === "effects"} />}
+      {workspace === "cut" ? <CutLayout /> : workspace === "color" ? <ColorLayout /> : workspace === "audio" ? <AudioLayout /> : workspace === "effects" ? <EffectsLayout /> : <EditLayout />}
       <PresetDialogs />
       <StatusBar />
     </>
   );
 }
 
-/** หน้าตัดต่อและหน้า Effects ต่างกันที่รายการทางซ้าย */
-function EditLayout({ effects }: { effects: boolean }) {
+function EditLayout() {
+  return <Panels left={<Library />} bottom={<Timeline />} height="66%" />;
+}
+
+const BOTTOMS = [["keyframes", "Keyframe"], ["timeline", "Timeline"]] as const;
+
+/** หน้าทำ Effect: รายการ Effect จอภาพ ค่าของคลิป และ Keyframe ทุกตัวของคลิปนั้นด้านล่าง */
+function EffectsLayout() {
+  const [shown, setShown] = useState<(typeof BOTTOMS)[number][0]>("keyframes");
+  const project = useApp((s) => s.view?.project);
+  const bottom = (
+    <div className="flex h-full flex-col">
+      <div role="tablist" aria-label="แผงด้านล่าง" className="flex border-b border-line bg-panel text-sm">
+        {BOTTOMS.map(([id, label]) => (
+          <button
+            key={id} type="button" role="tab" aria-selected={shown === id}
+            className={`h-8 px-5 ${shown === id ? "bg-raised text-ink" : "text-muted hover:text-ink"}`}
+            onClick={() => setShown(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1">{shown === "timeline" ? <Timeline /> : project && <KeyframePanel project={project} />}</div>
+    </div>
+  );
+  return <Panels left={<EffectBrowser />} bottom={bottom} height="54%" />;
+}
+
+function Panels({ left, bottom, height }: { left: ReactNode; bottom: ReactNode; height: string }) {
   return (
     <Group orientation="vertical" className="min-h-0 flex-1">
-      <Panel defaultSize="66%" minSize={220}>
+      <Panel defaultSize={height} minSize={220}>
         <Group orientation="horizontal">
           <Panel defaultSize="26%" minSize={260}>
-            {effects ? <EffectBrowser /> : <MediaBrowser />}
+            {left}
           </Panel>
           <Separator aria-label="ปรับความกว้างของรายการไฟล์" className={`w-1 ${BAR}`} />
           <Panel minSize={320} className="@container">
@@ -47,9 +79,32 @@ function EditLayout({ effects }: { effects: boolean }) {
       </Panel>
       <Separator aria-label="ปรับความสูงของ Timeline" className={`h-1 ${BAR}`} />
       <Panel minSize={190}>
-        <Timeline />
+        {bottom}
       </Panel>
     </Group>
+  );
+}
+
+const LIBRARIES = [["media", "ไฟล์"], ["titles", "ข้อความ"], ["subtitles", "คำบรรยาย"], ["effects", "Effect"]] as const;
+
+/** รายการทางซ้ายของหน้าตัดต่อ */
+function Library() {
+  const shown = useApp((s) => s.library);
+  return (
+    <div className="flex h-full flex-col">
+      <div role="tablist" aria-label="รายการทางซ้าย" className="flex border-b border-line bg-panel text-sm">
+        {LIBRARIES.map(([id, label]) => (
+          <button
+            key={id} type="button" role="tab" aria-selected={shown === id}
+            className={`h-8 flex-1 ${shown === id ? "bg-raised text-ink" : "text-muted hover:text-ink"}`}
+            onClick={() => useApp.setState({ library: id })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1">{shown === "titles" ? <TitleBrowser /> : shown === "subtitles" ? <SubtitlePanel /> : shown === "effects" ? <EffectBrowser /> : <MediaBrowser />}</div>
+    </div>
   );
 }
 
@@ -138,7 +193,7 @@ function CutLayout() {
 const WORKSPACES: { id: Workspace; label: string; title: string; command: CommandId }[] = [
   { id: "edit", label: "ตัดต่อ", title: "ตัดต่อ (Ctrl+1)", command: "editWorkspace" },
   { id: "cut", label: "Cut", title: "Cut: ประกอบเรื่องอย่างเร็ว (Ctrl+2)", command: "cutWorkspace" },
-  { id: "effects", label: "Effects", title: "Effects: Effect, Transition และ Preset (Ctrl+3)", command: "effectsWorkspace" },
+  { id: "effects", label: "Effects", title: "Effects: ทำ Effect และการเคลื่อนไหวด้วย Keyframe (Ctrl+3)", command: "effectsWorkspace" },
   { id: "color", label: "Color", title: "Color: ปรับสี (Ctrl+4)", command: "colorWorkspace" },
   { id: "audio", label: "Audio", title: "Audio: Mixer และ Filter เสียง (Ctrl+5)", command: "audioWorkspace" },
 ];
@@ -195,11 +250,13 @@ function StatusBar() {
   const notice = useApp((s) => s.notice);
   const count = useApp((s) => browserMedia(s).length);
   const selected = useApp((s) => s.selection.size);
+  const folders = useApp((s) => s.folders.size);
+  const chosen = [folders > 0 && `${folders} โฟลเดอร์`, selected > 0 && `${selected} จาก ${count} ไฟล์`].filter(Boolean).join(" · ");
   return (
     <footer className="flex h-8 items-center justify-between gap-3 border-t border-line bg-panel pr-3 text-xs text-muted">
       <WorkspaceBar />
       <span role="status" className="min-w-0 flex-1 truncate">{notice}</span>
-      <span>{selected > 0 ? `เลือก ${selected} จาก ${count} ไฟล์` : `${count} ไฟล์`}</span>
+      <span>{chosen ? `เลือก ${chosen}` : `${count} ไฟล์`}</span>
     </footer>
   );
 }

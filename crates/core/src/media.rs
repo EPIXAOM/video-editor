@@ -75,6 +75,10 @@ pub struct AudioInfo {
     pub codec: String,
     pub sample_rate: u32,
     pub channels: u32,
+    /// ชื่อแทร็กที่โปรแกรมอัดตั้งไว้ เช่นไมค์หรือเสียงเกม
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -86,7 +90,28 @@ pub struct MediaInfo {
     /// ภาพนิ่งไม่มีความยาว
     pub duration: Option<Ticks>,
     pub video: Option<VideoInfo>,
+    /// แทร็กเสียงแรกของไฟล์
     pub audio: Option<AudioInfo>,
+    /// แทร็กเสียงที่เหลือตามลำดับในไฟล์ None คือข้อมูลจากเวอร์ชันที่ยังไม่อ่านส่วนนี้
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub more_audio: Option<Vec<AudioInfo>>,
+}
+
+impl MediaInfo {
+    /// แทร็กเสียงทุกแทร็กตามลำดับในไฟล์
+    pub fn sounds(&self) -> impl Iterator<Item = &AudioInfo> {
+        self.audio.iter().chain(self.more_audio.iter().flatten())
+    }
+
+    pub fn sound_count(&self) -> u32 {
+        u32::try_from(self.sounds().count()).unwrap_or(u32::MAX)
+    }
+
+    /// มีเสียงแต่ยังไม่รู้ว่ามีกี่แทร็ก
+    pub fn sounds_unknown(&self) -> bool {
+        self.audio.is_some() && self.more_audio.is_none()
+    }
 }
 
 /// การอ้างอิงไฟล์ต้นฉบับ โปรแกรมไม่คัดลอกและไม่แก้ไขไฟล์

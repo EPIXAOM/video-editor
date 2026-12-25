@@ -1,9 +1,12 @@
+use crate::plan::source_frame;
+use crate::settings::Resolved;
 use crate::system::StayAwake;
 use crate::verify::{self, Expected};
-use crate::{ExportError, ExportSettings};
+use crate::{ExportError, ExportRange, ExportSettings};
 use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,8 +15,8 @@ use std::time::{Duration, Instant};
 use ts_rs::TS;
 use ve_core::Project;
 use ve_core::media::same_path;
+use ve_core::timeline::Frame;
 use ve_media::cache::free_space;
-use ve_media::decode::FrameSize;
 use ve_media::pipe::Sink;
 use ve_media::timeline_audio::{CHANNELS, TimelineAudio};
 use ve_media::timeline_video::TimelineVideo;
@@ -106,9 +109,11 @@ impl Drop for Temporary {
 struct Job<'a> {
     tools: &'a FfmpegTools,
     project: &'a Arc<Project>,
-    settings: &'a ExportSettings,
-    size: FrameSize,
-    total: i64,
+    /// ส่วนของ Timeline ที่ส่งออก
+    range: Range<Frame>,
+    output: &'a Path,
+    /// ค่าของไฟล์ปลายทาง ซึ่งขนาดภาพและ frame rate ต่างจากโปรเจกต์ได้
+    file: Resolved,
     cancel: &'a AtomicBool,
 }
 
@@ -122,18 +127,20 @@ pub fn export(
 ) -> Result<Finished, ExportError> {
     let started = Instant::now();
     let _awake = StayAwake::new();
+    let range = ExportRange::within(settings.range, project.end())?;
+    let length = range.end - range.start;
     let job = Job {
         tools,
         project,
-        settings,
-        size: settings.size()?,
-        total: project.end(),
+        output: &settings.output,
+        file: settings.resolve(&project.settings, length)?,
+        range,
         cancel,
     };
     let phase = |phase, frame, bytes| Progress {
         phase,
         frame,
-        total: job.total,
+        total: job.file.frames,
         speed: None,
         seconds_left: None,
         bytes,
@@ -142,48 +149,83 @@ pub fn export(
     job.check_inputs()?;
     let partial = Temporary::beside(&settings.output, ".partial");
     job.check_output(&partial.0)?;
+    let sound_only = job.file.options.container.is_sound();
+    let has_audio = if sound_only {
+        job.has_sound()
+    } else {
+        project.audible().any(|t| !t.clips.is_empty())
+    };
+    if sound_only {
+        if !has_audio {
+            return Err(ExportError::NoSound);
+        }
+        job.encode_audio(&partial.0, |frame| {
+            let bytes = std::fs::metadata(&partial.0).map_or(0, |m| m.len());
+            report(phase(Phase::Audio, frame, bytes));
+        })?;
+        return finish(&job, &partial, true, started, report);
+    }
     job.try_encoder()?;
     job.stop_if_cancelled()?;
 
-    let has_audio = project.audible().any(|t| !t.clips.is_empty());
     let audio = has_audio.then(|| Temporary::beside(&settings.output, ".audio.partial"));
     if let Some(audio) = &audio {
         report(phase(Phase::Audio, 0, 0));
-        job.encode_audio(&audio.0)?;
+        job.encode_audio(&audio.0, |_| {})?;
     }
     let audio_path = audio.as_ref().map(|a| a.0.as_path());
     job.encode_video(audio_path, &partial.0, &mut report)?;
+    finish(&job, &partial, has_audio, started, report)
+}
 
+/// ตรวจไฟล์แล้วจึงเปลี่ยนเป็นชื่อจริง
+fn finish(
+    job: &Job<'_>,
+    partial: &Temporary,
+    has_audio: bool,
+    started: Instant,
+    mut report: impl FnMut(Progress),
+) -> Result<Finished, ExportError> {
     let bytes = std::fs::metadata(&partial.0).map_or(0, |m| m.len());
-    report(phase(Phase::Verifying, job.total, bytes));
+    report(Progress {
+        phase: Phase::Verifying,
+        frame: job.file.frames,
+        total: job.file.frames,
+        speed: None,
+        seconds_left: None,
+        bytes,
+    });
+    let rate = job.project.settings.frame_rate;
     let expected = Expected {
-        size: job.size,
-        rate: project.settings.frame_rate,
-        frames: job.total,
+        file: &job.file,
+        seconds: rate.ticks(job.range.end).as_seconds() - rate.ticks(job.range.start).as_seconds(),
         audio: has_audio,
     };
-    verify::check(tools, &partial.0, &expected)?;
+    verify::check(job.tools, &partial.0, &expected)?;
     job.stop_if_cancelled()?;
-    std::fs::rename(&partial.0, &settings.output).map_err(|e| job.not_writable(e))?;
+    std::fs::rename(&partial.0, job.output).map_err(|e| job.not_writable(e))?;
     let finished = Finished {
-        path: settings.output.clone(),
+        path: job.output.to_owned(),
         bytes,
-        frames: job.total,
+        frames: job.file.frames,
         seconds: started.elapsed().as_secs_f64(),
     };
-    tracing::info!(?finished, encoder = settings.encoder, "export finished");
+    tracing::info!(?finished, encoder = job.file.encoder, "export finished");
     Ok(finished)
 }
 
-/// ผสมเสียงทั้ง Timeline ส่งทีละก้อนก่อนเข้ารหัส
+/// ผสมเสียงของช่วงใน Timeline ส่งทีละก้อนก่อนเข้ารหัส
 fn mix(
     tools: &FfmpegTools,
     project: &Arc<Project>,
+    range: &Range<Frame>,
+    sample_rate: u32,
     mut write: impl FnMut(&[f32]) -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
-    let (rate, sample_rate) = (project.settings.frame_rate, project.settings.sample_rate);
-    let mut audio = TimelineAudio::new(tools.clone(), project.clone(), sample_rate, 0);
-    let mut left = rate.samples(project.end(), sample_rate) as usize * CHANNELS;
+    let rate = project.settings.frame_rate;
+    let mut audio = TimelineAudio::new(tools.clone(), project.clone(), sample_rate, range.start);
+    let samples = rate.samples(range.end, sample_rate) - rate.samples(range.start, sample_rate);
+    let mut left = samples as usize * CHANNELS;
     let mut samples = vec![0.0_f32; AUDIO_BLOCK * CHANNELS];
     while left > 0 {
         let block = &mut samples[..left.min(AUDIO_BLOCK * CHANNELS)];
@@ -197,7 +239,9 @@ fn mix(
 /// เสียงทั้งหมดที่ Export ส่งเข้ารหัส ใช้ตรวจว่าตรงกับ Preview
 pub fn mixed_sound(tools: &FfmpegTools, project: &Arc<Project>) -> Result<Vec<f32>, ExportError> {
     let mut all = Vec::new();
-    mix(tools, project, |block| {
+    let all_of_it = 0..project.end();
+    let rate = project.settings.sample_rate;
+    mix(tools, project, &all_of_it, rate, |block| {
         all.extend_from_slice(block);
         Ok(())
     })?;
@@ -213,10 +257,7 @@ impl Job<'_> {
     }
 
     fn check_inputs(&self) -> Result<(), ExportError> {
-        if self.total == 0 {
-            return Err(ExportError::EmptyTimeline);
-        }
-        let output = &self.settings.output;
+        let output = self.output;
         let mut media = self.project.media.iter();
         if let Some(m) = media.find(|m| same_path(&m.path, output)) {
             return Err(ExportError::OverwritesSource(m.path.clone()));
@@ -235,8 +276,14 @@ impl Job<'_> {
         }
     }
 
+    /// มีคลิปที่ได้ยินอยู่ในช่วงที่ส่งออก
+    fn has_sound(&self) -> bool {
+        let mut clips = self.project.audible().flat_map(|t| &t.clips);
+        clips.any(|c| c.overlaps(self.range.start, self.range.end))
+    }
+
     fn folder(&self) -> &Path {
-        self.settings.output.parent().unwrap_or(Path::new(""))
+        self.output.parent().unwrap_or(Path::new(""))
     }
 
     fn not_writable(&self, source: std::io::Error) -> ExportError {
@@ -252,14 +299,13 @@ impl Job<'_> {
     fn check_output(&self, partial: &Path) -> Result<(), ExportError> {
         std::fs::File::create(partial).map_err(|e| self.not_writable(e))?;
         // ไฟล์เดิมที่เปิดค้างในโปรแกรมอื่นหรือตั้งเป็นอ่านอย่างเดียว ต้องรู้ก่อนเริ่ม ไม่ใช่ตอนจบ
-        let output = &self.settings.output;
+        let output = self.output;
         if output.exists() {
             let mut options = std::fs::OpenOptions::new();
             let opened = options.write(true).open(output);
             opened.map_err(|e| self.not_writable(e))?;
         }
-        let rate = self.project.settings.frame_rate;
-        let needed = self.settings.estimated_bytes(rate, self.total)?;
+        let needed = self.file.bytes;
         match free_space(self.folder()) {
             Some(available) if !enough_space(needed, available) => {
                 Err(ExportError::DiskSpace { needed, available })
@@ -272,7 +318,7 @@ impl Job<'_> {
         match e {
             MediaError::Failed { stderr } if is_disk_full(&stderr) => ExportError::DiskFull,
             MediaError::Failed { stderr } => ExportError::Encoder {
-                encoder: self.settings.encoder.clone(),
+                encoder: self.file.encoder.clone(),
                 detail: stderr,
             },
             other => other.into(),
@@ -281,17 +327,17 @@ impl Job<'_> {
 
     /// ลองกับค่าจริงก่อน เพราะ encoder ของการ์ดจอจำกัดขนาดภาพต่างกัน
     fn try_encoder(&self) -> Result<(), ExportError> {
-        let rate = self.project.settings.frame_rate;
+        let (rate, size) = (self.file.rate, self.file.size);
         let mut cmd = process::command(&self.tools.ffmpeg, ["-v", "error", "-nostdin"]);
         cmd.args(["-f", "lavfi", "-i"]).arg(format!(
             "color=black:s={}x{}:r={}/{}",
-            self.size.width(),
-            self.size.height(),
+            size.width(),
+            size.height(),
             rate.num,
             rate.den
         ));
         cmd.args(["-frames:v", "10"]);
-        cmd.args(self.settings.encoder_args(rate)?);
+        cmd.args(self.file.video_args());
         cmd.args(["-f", "null", "-"]);
         process::run(cmd)
             .map(drop)
@@ -299,22 +345,37 @@ impl Job<'_> {
     }
 
     /// เข้ารหัสเสียงก่อน เพราะส่งภาพและเสียงดิบเข้า FFmpeg ทาง stdin พร้อมกันไม่ได้
-    fn encode_audio(&self, output: &Path) -> Result<(), ExportError> {
-        let sample_rate = self.project.settings.sample_rate;
+    /// `done` ได้จำนวนเฟรมของไฟล์ที่เสียงไปถึงแล้ว เป็นระยะ
+    fn encode_audio(&self, output: &Path, mut done: impl FnMut(i64)) -> Result<(), ExportError> {
+        let sample_rate = self.file.sample_rate;
         let mut cmd = process::command(&self.tools.ffmpeg, ["-v", "error", "-y"]);
         cmd.args(["-f", "f32le", "-ar", &sample_rate.to_string(), "-ac", "2"]);
         cmd.args(["-i", "pipe:0"]);
-        cmd.args(ExportSettings::audio_args());
-        cmd.args(["-f", "mp4"]).arg(output);
+        cmd.args(self.file.audio_args()).arg(output);
         let mut sink = Sink::open(cmd)?;
 
         let mut bytes = Vec::new();
-        mix(self.tools, self.project, |block| {
-            self.stop_if_cancelled()?;
-            bytes.clear();
-            bytes.extend(block.iter().flat_map(|s| s.to_le_bytes()));
-            sink.write(&bytes).map_err(|e| self.encoder_failed(e))
-        })?;
+        let mut written = 0;
+        let mut reported = Instant::now();
+        let per_frame = self.file.rate.samples(1, sample_rate).max(1);
+        mix(
+            self.tools,
+            self.project,
+            &self.range,
+            sample_rate,
+            |block| {
+                self.stop_if_cancelled()?;
+                bytes.clear();
+                bytes.extend(block.iter().flat_map(|s| s.to_le_bytes()));
+                sink.write(&bytes).map_err(|e| self.encoder_failed(e))?;
+                written += (block.len() / CHANNELS) as i64;
+                if reported.elapsed() >= REPORT_EVERY {
+                    reported = Instant::now();
+                    done((written / per_frame).min(self.file.frames));
+                }
+                Ok(())
+            },
+        )?;
         sink.finish().map_err(|e| self.encoder_failed(e))
     }
 
@@ -324,10 +385,10 @@ impl Job<'_> {
         output: &Path,
         report: &mut impl FnMut(Progress),
     ) -> Result<(), ExportError> {
-        let rate = self.project.settings.frame_rate;
+        let (rate, size, total) = (self.file.rate, self.file.size, self.file.frames);
         let mut cmd = process::command(&self.tools.ffmpeg, ["-v", "error", "-y"]);
         cmd.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size"]);
-        cmd.arg(format!("{}x{}", self.size.width(), self.size.height()));
+        cmd.arg(format!("{}x{}", size.width(), size.height()));
         cmd.arg("-framerate")
             .arg(format!("{}/{}", rate.num, rate.den));
         cmd.args(["-color_range", "tv", "-colorspace", "bt709"]);
@@ -336,19 +397,22 @@ impl Job<'_> {
             cmd.arg("-i").arg(audio);
             cmd.args(["-map", "0:v", "-map", "1:a", "-c:a", "copy"]);
         }
-        cmd.args(self.settings.encoder_args(rate)?);
-        cmd.args(["-movflags", "+faststart", "-f", "mp4"]);
-        cmd.arg(output);
+        cmd.args(self.file.video_args());
+        cmd.args(self.file.muxer_args()).arg(output);
         let mut sink = Sink::open(cmd)?;
 
-        let mut meter = Meter::new(self.total);
+        let mut meter = Meter::new(total);
         std::thread::scope(|scope| {
             let (out, frames) = sync_channel(FRAMES_AHEAD);
-            let mut video =
-                TimelineVideo::new(self.tools.clone(), self.project.clone(), self.size, 0);
+            let mut video = TimelineVideo::new(
+                self.tools.clone(),
+                self.project.clone(),
+                size,
+                self.range.start,
+            );
             scope.spawn(move || {
-                for _ in 0..self.total {
-                    let mut frame = Vec::with_capacity(self.size.yuv420_len());
+                for _ in self.range.clone() {
+                    let mut frame = Vec::with_capacity(size.yuv420_len());
                     let result = video.read_into(&mut frame).map(|_| frame);
                     let failed = result.is_err();
                     // ส่งไม่ได้แปลว่าฝั่งเข้ารหัสหยุดแล้ว
@@ -358,14 +422,21 @@ impl Job<'_> {
                 }
             });
             // `frames` ถูกทิ้งเมื่อออกจากลูป ไม่อย่างนั้น thread ข้างบนจะรอส่งตลอดไป
-            for (done, frame) in (1..).zip(frames) {
+            let source = |frame| source_frame(self.project.settings.frame_rate, rate, frame);
+            let mut done = 0;
+            for (number, frame) in (0..).zip(frames) {
                 self.stop_if_cancelled()?;
-                sink.write(&frame?).map_err(|e| self.encoder_failed(e))?;
+                let frame = frame?;
+                // frame rate ต่างจากโปรเจกต์: เฟรมหนึ่งอาจถูกเขียนซ้ำ หรือไม่ถูกเขียนเลย
+                while done < total && source(done) == number {
+                    sink.write(&frame).map_err(|e| self.encoder_failed(e))?;
+                    done += 1;
+                }
                 if let Some((speed, seconds_left)) = meter.add(done) {
                     report(Progress {
                         phase: Phase::Video,
                         frame: done,
-                        total: self.total,
+                        total,
                         speed,
                         seconds_left,
                         bytes: std::fs::metadata(output).map_or(0, |m| m.len()),

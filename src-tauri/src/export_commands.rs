@@ -1,43 +1,60 @@
 use crate::Tools;
 use crate::diagnostics::background;
 use crate::dialogs;
+use crate::effect_commands::preset_target;
 use crate::error::UserError;
 use crate::state::{AppState, lock};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
-use ve_export::{ExportError, ExportSettings, Finished, Progress, export};
+use uuid::Uuid;
+use ve_core::export::{Container, ExportOptions, ExportPreset, builtin_presets};
+use ve_export::{ExportError, ExportRange, ExportSettings, Finished, Plan, Progress, export, plan};
+use ve_storage::export_preset::{self, EXTENSION};
 
 type Reply<T> = Result<T, UserError>;
+
+const PRESET_FILES: (&str, &str) = ("Preset การส่งออก", EXTENSION);
 
 /// คืน None เมื่อผู้ใช้กดยกเลิก Windows ถามเรื่องเขียนทับไฟล์เดิมให้แล้ว
 #[tauri::command]
 pub async fn pick_export_path(
     window: WebviewWindow,
     state: State<'_, AppState>,
+    container: Container,
 ) -> Reply<Option<PathBuf>> {
     let name = state
         .view()
         .map_or_else(String::new, |v| v.name().to_owned());
     background(move || {
-        let Some(path) = dialogs::pick_export_path(&window, &name) else {
+        let Some(path) = dialogs::pick_export_path(&window, &name, container) else {
             return Ok(None);
         };
         if path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+            .is_some_and(|e| e.eq_ignore_ascii_case(container.extension()))
         {
             return Ok(Some(path));
         }
-        let mut with_extension = path.into_os_string();
-        with_extension.push(".mp4");
+        // นามสกุลวิดีโอแบบอื่นถูกเปลี่ยนให้ตรงกับชนิดไฟล์ที่เลือก จุดอื่นในชื่อไม่แตะ
+        let other =
+            |e: &std::ffi::OsStr| Container::all().any(|c| e.eq_ignore_ascii_case(c.extension()));
+        let mut with_extension = if path.extension().is_some_and(other) {
+            path.with_extension("").into_os_string()
+        } else {
+            path.into_os_string()
+        };
+        with_extension.push(format!(".{}", container.extension()));
         let path = PathBuf::from(with_extension);
         if path.exists() {
             return Err(UserError::logged(
                 "EXPORT_NAME_TAKEN",
                 "มีไฟล์ชื่อนี้อยู่แล้ว",
-                "เลือกชื่ออื่น หรือพิมพ์ชื่อให้ลงท้ายด้วย .mp4 เพื่อเขียนทับ",
+                &format!(
+                    "เลือกชื่ออื่น หรือพิมพ์ชื่อให้ลงท้ายด้วย .{} เพื่อเขียนทับ",
+                    container.extension()
+                ),
                 path.display(),
             ));
         }
@@ -46,14 +63,86 @@ pub async fn pick_export_path(
     .await
 }
 
+/// ค่าที่จะใช้จริงกับโปรเจกต์และเครื่องนี้ พร้อมตัวเลือกทั้งหมดและเหตุผลของตัวที่ใช้ไม่ได้
 #[tauri::command]
-pub fn export_estimate(state: State<'_, AppState>, settings: ExportSettings) -> Reply<f64> {
+pub fn export_plan(
+    state: State<'_, AppState>,
+    options: ExportOptions,
+    range: Option<ExportRange>,
+) -> Reply<Plan> {
+    if !options.check() {
+        return Err(explain(&ExportError::Conflict("value out of range".into())));
+    }
     let project = state.with_session(|s| Ok(s.history.current()))?;
-    let rate = project.settings.frame_rate;
-    let bytes = settings
-        .estimated_bytes(rate, project.end())
-        .map_err(|e| explain(&e))?;
-    Ok(bytes as f64)
+    let range = ExportRange::within(range, project.end()).map_err(|e| explain(&e))?;
+    let encoders = lock(&state.encoders);
+    Ok(plan(
+        &project.settings,
+        range.end - range.start,
+        options,
+        encoders.as_deref(),
+    ))
+}
+
+/// Preset ที่มากับโปรแกรมก่อน ตามด้วยของผู้ใช้
+#[tauri::command]
+pub async fn export_presets(state: State<'_, AppState>) -> Reply<Vec<ExportPreset>> {
+    let mut presets = builtin_presets();
+    presets.extend(lock(&state.database).export_presets()?);
+    Ok(presets)
+}
+
+#[tauri::command]
+pub async fn save_export_preset(
+    state: State<'_, AppState>,
+    name: String,
+    options: ExportOptions,
+) -> Reply<ExportPreset> {
+    Ok(lock(&state.database).add_export_preset(&name, &options)?)
+}
+
+#[tauri::command]
+pub async fn rename_export_preset(state: State<'_, AppState>, id: Uuid, name: String) -> Reply<()> {
+    Ok(lock(&state.database).rename_export_preset(id, &name)?)
+}
+
+#[tauri::command]
+pub async fn delete_export_preset(state: State<'_, AppState>, id: Uuid) -> Reply<()> {
+    Ok(lock(&state.database).delete_export_preset(id)?)
+}
+
+/// เขียน Preset ลงไฟล์ คืนตำแหน่งไฟล์ None เมื่อผู้ใช้กดยกเลิก
+#[tauri::command]
+pub async fn write_export_preset(
+    window: WebviewWindow,
+    name: String,
+    options: ExportOptions,
+) -> Reply<Option<String>> {
+    background(move || {
+        let Some(path) = preset_target(&window, &name, PRESET_FILES) else {
+            return Ok(None);
+        };
+        export_preset::write_file(&path, &name, &options)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+/// None เมื่อผู้ใช้กดยกเลิก
+#[tauri::command]
+pub async fn import_export_preset(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Reply<Option<ExportPreset>> {
+    background(move || {
+        let Some(path) = dialogs::pick_preset(&window, PRESET_FILES) else {
+            return Ok(None);
+        };
+        let state = app.state::<AppState>();
+        let preset = lock(&state.database).import_export_preset(&path)?;
+        Ok(Some(preset))
+    })
+    .await
 }
 
 /// คืน None เมื่อผู้ใช้ยกเลิก
@@ -126,10 +215,25 @@ fn explain(e: &ExportError) -> UserError {
             "ยังไม่มีคลิปบน Timeline".into(),
             "วางคลิปก่อนแล้วจึงส่งออก".into(),
         ),
+        ExportError::EmptyRange => (
+            "EXPORT_RANGE",
+            "ช่วงที่เลือกอยู่นอก Timeline".into(),
+            "เลือกช่วงที่มีคลิปอยู่ หรือส่งออกทั้ง Timeline".into(),
+        ),
+        ExportError::NoSound => (
+            "EXPORT_NO_SOUND",
+            "ไม่มีเสียงในช่วงที่เลือก".into(),
+            "เปิดเสียงของ track ที่ปิดไว้ หรือเลือกช่วงอื่น".into(),
+        ),
         ExportError::BadSize => (
             "EXPORT_SIZE",
             "ขนาดภาพนี้ส่งออกไม่ได้".into(),
             "ความกว้างและความสูงต้องเป็นเลขคู่ ตั้งแต่ 64 ถึง 8192".into(),
+        ),
+        ExportError::Conflict(_) => (
+            "EXPORT_CONFLICT",
+            "ค่าที่เลือกใช้ร่วมกันไม่ได้".into(),
+            CHOOSE.into(),
         ),
         ExportError::UnknownEncoder(_) => {
             ("EXPORT_ENCODER", "ไม่รู้จักตัวเข้ารหัสนี้".into(), CHOOSE.into())

@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import type { EffectPreset } from "../generated/EffectPreset";
+import type { Placement } from "../generated/Placement";
 import { api } from "../services/api";
 import { actions, attempt, useApp } from "./app";
+import { usePlayer } from "./player";
 
 type Asking =
   | { type: "save"; clip: string; name: string; colorOnly?: boolean }
@@ -18,9 +20,13 @@ interface PresetStore {
   asking: Asking | null;
   /** ใช้ Preset แล้วเอา Effect เดิมของคลิปออก */
   replace: boolean;
+  /** จุดบนคลิปที่วาง Keyframe ของ Preset */
+  placement: Placement["type"];
+  /** เคลื่อนไหวรอบตำแหน่งและขนาดที่คลิปอยู่ */
+  keepPlace: boolean;
 }
 
-export const usePresets = create<PresetStore>(() => ({ presets: null, asking: null, replace: true }));
+export const usePresets = create<PresetStore>(() => ({ presets: null, asking: null, replace: true, placement: "start", keepPlace: true }));
 const { setState: set, getState: get } = usePresets;
 
 /** Preset เก็บในเครื่อง ไม่ใช่ในโปรเจกต์ จึงไม่อยู่ใน Undo */
@@ -32,8 +38,10 @@ async function change(work: () => Promise<string | null>) {
   });
 }
 
+export const isMoving = (preset: EffectPreset) => Object.keys(preset.motion?.params ?? {}).length > 0;
+
 /** มีแต่ Color จึงใช้ในหน้า Color ได้โดยไม่แตะ Effect อื่น */
-export const isColorPreset = (preset: EffectPreset) => preset.effects.every((e) => e.kind === "grade");
+export const isColorPreset = (preset: EffectPreset) => preset.effects.length > 0 && !isMoving(preset) && preset.effects.every((e) => e.kind === "grade");
 
 export const presets = {
   applyColor: (preset: EffectPreset, clips: string[]) =>
@@ -41,6 +49,8 @@ export const presets = {
   load: () => change(async () => null),
   ask: (asking: Asking | null) => set({ asking }),
   setReplace: (replace: boolean) => set({ replace }),
+  setPlacement: (placement: Placement["type"]) => set({ placement }),
+  setKeepPlace: (keepPlace: boolean) => set({ keepPlace }),
   save: (clip: string, name: string, colorOnly: boolean) =>
     change(async () => `บันทึก Preset “${(await api.savePreset(clip, name, colorOnly)).name}” แล้ว`),
   rename: (id: string, name: string) =>
@@ -66,6 +76,11 @@ export const presets = {
       const elsewhere = useApp.getState().workspace === "color" && !isColorPreset(preset);
       return `นำเข้า Preset “${preset.name}” แล้ว${elsewhere ? " มี Effect อื่นด้วย จึงอยู่ในหน้า Effects" : ""}`;
     }),
-  apply: (preset: EffectPreset, clips: string[]) =>
-    actions.editTimeline({ type: "applyEffects", clips, effects: preset.effects, replace: get().replace }),
+  apply: (preset: EffectPreset, clips: string[]) => {
+    const { replace, placement: type, keepPlace } = get();
+    const placement: Placement = type === "playhead" ? { type, frame: usePlayer.getState().frame } : { type };
+    return actions.editTimeline({
+      type: "applyEffects", clips, effects: preset.effects, replace, placement, keepPlace, ...(preset.motion ? { motion: preset.motion } : {}),
+    });
+  },
 };

@@ -1,3 +1,4 @@
+use crate::Tools;
 use crate::diagnostics::background;
 use crate::dialogs;
 use crate::error::UserError;
@@ -11,6 +12,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 use ve_core::timeline::{Clip, Frame};
 use ve_core::{Command, EditError, History, Project, Settings};
+use ve_media::import;
 use ve_storage::{StorageError, project_file};
 
 type Reply<T> = Result<T, UserError>;
@@ -57,12 +59,12 @@ pub struct StartInfo {
     recovery: Vec<RecoveryItem>,
 }
 
-fn to_ms(time: SystemTime) -> i64 {
+pub fn to_ms(time: SystemTime) -> i64 {
     let elapsed = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn stem(path: &Path) -> String {
+pub fn stem(path: &Path) -> String {
     path.file_stem()
         .unwrap_or_default()
         .to_string_lossy()
@@ -136,7 +138,7 @@ fn open_session(state: &AppState, session: Session) -> Reply<SessionView> {
 #[tauri::command]
 pub async fn open_project(app: AppHandle, window: WebviewWindow) -> Reply<Option<SessionView>> {
     background(move || match dialogs::pick_project(&window) {
-        Some(path) => open_path(&app.state::<AppState>(), path).map(Some),
+        Some(path) => open_path(&app, path).map(Some),
         None => Ok(None),
     })
     .await
@@ -144,17 +146,26 @@ pub async fn open_project(app: AppHandle, window: WebviewWindow) -> Reply<Option
 
 #[tauri::command]
 pub async fn open_recent(app: AppHandle, path: PathBuf) -> Reply<SessionView> {
-    background(move || open_path(&app.state::<AppState>(), path)).await
+    background(move || open_path(&app, path)).await
 }
 
-fn open_path(state: &AppState, path: PathBuf) -> Reply<SessionView> {
-    let project = match project_file::load(&path) {
+fn find_sounds(app: &AppHandle, project: &mut Project) {
+    // ไม่มี FFmpeg ก็ยังเปิดโปรเจกต์ได้ ข้อผิดพลาดนั้นแจ้งที่อื่นอยู่แล้ว
+    if let Ok(tools) = app.state::<Tools>().get() {
+        import::find_sounds(tools, &mut project.media);
+    }
+}
+
+fn open_path(app: &AppHandle, path: PathBuf) -> Reply<SessionView> {
+    let state = &app.state::<AppState>();
+    let mut project = match project_file::load(&path) {
         Err(e @ StorageError::NotFound(_)) => {
             let _ = lock(&state.database).remove_recent(&path);
             return Err(e.into());
         }
         other => other?,
     };
+    find_sounds(app, &mut project);
     remember(state, &path);
     let session = Session::new(Uuid::new_v4(), History::opened(project), Some(path));
     open_session(state, session)
@@ -194,8 +205,14 @@ pub async fn close_project(state: State<'_, AppState>) -> Reply<()> {
 }
 
 #[tauri::command]
-pub async fn recover_project(state: State<'_, AppState>, id: Uuid) -> Reply<SessionView> {
-    let snapshot = state.recovery.load(id)?;
+pub async fn recover_project(app: AppHandle, id: Uuid) -> Reply<SessionView> {
+    background(move || recover(&app, id)).await
+}
+
+fn recover(app: &AppHandle, id: Uuid) -> Reply<SessionView> {
+    let state = app.state::<AppState>();
+    let mut snapshot = state.recovery.load(id)?;
+    find_sounds(app, &mut snapshot.project);
     // ถือว่ายังไม่บันทึก เพราะข้อมูลอาจใหม่กว่าไฟล์ของผู้ใช้
     let history = History::unsaved(snapshot.project);
     open_session(&state, Session::new(id, history, snapshot.original))
@@ -252,7 +269,8 @@ pub async fn restore_version(app: AppHandle, saved_at: u64) -> Reply<SessionView
         let state = app.state::<AppState>();
         let path = state.with_session(|s| Ok(s.path.clone()))?;
         let path = path.ok_or_else(UserError::no_project)?;
-        let version = state.backups.load(&path, saved_at)?;
+        let mut version = state.backups.load(&path, saved_at)?;
+        find_sounds(&app, &mut version.project);
         apply(&state, Command::Restore(Box::new(version.project)))
     })
     .await

@@ -1,13 +1,15 @@
+import { Type } from "lucide-react";
 import { memo, type MouseEvent, type PointerEvent } from "react";
 import { Picture } from "../editor/MediaBrowser";
 import type { Clip } from "../generated/Clip";
 import type { Project } from "../generated/Project";
 import type { TrackKind } from "../generated/TrackKind";
 import { keyframeFrames } from "../keyframes";
-import { fileName, TICKS_PER_SECOND } from "../services/format";
+import { TICKS_PER_SECOND } from "../services/format";
 import { player } from "../stores/player";
 import { useApp } from "../stores/app";
-import { clipEnd } from "./geometry";
+import { clipEnd, clipName } from "./geometry";
+import { soundName, soundsOf } from "./sounds";
 import { Waveform } from "./Waveform";
 
 const COLOR = { visual: "bg-clip-visual", audio: "bg-clip-audio" };
@@ -40,7 +42,8 @@ export const ClipBox = memo(function ClipBox({ clip, kind, project, scale, from,
   onContextMenu: (e: MouseEvent) => void;
 }) {
   const media = project.media.find((m) => m.id === clip.mediaId);
-  const missing = useApp((s) => s.missing.has(clip.mediaId));
+  const { text } = clip;
+  const missing = useApp((s) => (text ? s.missingFonts.has(text.font) : s.missing.has(clip.mediaId)));
   let start = clip.start;
   let end = clipEnd(clip);
   if (drag?.mode === "move") [start, end] = [drag.to, drag.to + clip.duration];
@@ -48,7 +51,9 @@ export const ClipBox = memo(function ClipBox({ clip, kind, project, scale, from,
   if (drag?.mode === "start") start = Math.min(drag.to, end - 1);
   if (drag?.mode === "end") end = Math.max(drag.to, start + 1);
   const width = (end - start) * scale;
-  const name = media ? fileName(media.path) : "";
+  const several = kind === "audio" && media && soundsOf(media).length > 1;
+  const name = several ? `${soundName(media, clip.sound ?? 0)} – ${clipName(project, clip)}` : clipName(project, clip);
+  const title = missing ? `${name} (${text ? `ไม่พบฟอนต์ ${text.font}` : "ไม่พบไฟล์"})` : name;
   const { num, den } = project.settings.frameRate;
   // เวลาในไฟล์ต้นฉบับต่อหนึ่งเฟรมบน Timeline
   const secondsPerFrame = (den / num) * (clip.speed / 100);
@@ -65,10 +70,11 @@ export const ClipBox = memo(function ClipBox({ clip, kind, project, scale, from,
     "data-id": clip.id,
     "data-start": clip.start,
     "data-end": clipEnd(clip),
-    title: missing ? `${name} (ไม่พบไฟล์)` : name,
+    title,
     style: { left: start * scale, width: Math.max(width, 2), transform: drag?.dy ? `translateY(${drag.dy}px)` : undefined },
   };
-  const look = `absolute inset-y-0.5 rounded ${COLOR[kind]} ${dimmed ? "opacity-40" : ""} ${locked ? "pointer-events-none saturate-50" : ""}`;
+  const color = text ? "bg-title-clip" : COLOR[kind];
+  const look = `absolute inset-y-0.5 rounded ${color} ${dimmed ? "opacity-40" : ""} ${locked ? "pointer-events-none saturate-50" : ""}`;
   if (width < PLAIN_WIDTH) {
     return <div {...box} className={`${look} ${selected ? "bg-accent" : ""} ${drag ? "z-10 opacity-75" : ""}`} />;
   }
@@ -77,19 +83,20 @@ export const ClipBox = memo(function ClipBox({ clip, kind, project, scale, from,
     <div
       {...events}
       role="option" aria-selected={selected} data-id={clip.id} data-start={clip.start} data-end={clipEnd(clip)}
-      title={missing ? `${name} (ไม่พบไฟล์)` : name}
+      title={title}
       style={{ left: start * scale, width: Math.max(width, 2), transform: drag?.dy ? `translateY(${drag.dy}px)` : undefined }}
-      className={`absolute inset-y-0.5 flex items-center overflow-hidden rounded text-xs outline-2 -outline-offset-2 ${COLOR[kind]} ${selected ? "outline-accent" : "outline-black/40"} ${drag ? "z-10 opacity-75" : ""} ${dimmed ? "opacity-40" : ""} ${locked ? "pointer-events-none saturate-50" : ""}`}
+      className={`absolute inset-y-0.5 flex items-center overflow-hidden rounded text-xs outline-2 -outline-offset-2 ${color} ${selected ? "outline-accent" : "outline-black/40"} ${drag ? "z-10 opacity-75" : ""} ${dimmed ? "opacity-40" : ""} ${locked ? "pointer-events-none saturate-50" : ""}`}
     >
       {media && kind === "visual" && width > PICTURE_WIDTH && (
         <Picture media={media} className="pointer-events-none ml-2 aspect-video h-4/5 shrink-0" />
       )}
       {media && kind === "audio" && !missing && shownTo > shownFrom && width >= WAVE_WIDTH && (
         <Waveform
-          media={media} left={(shownFrom - start) * scale} width={(shownTo - shownFrom) * scale}
+          media={media} sound={clip.sound ?? 0} left={(shownFrom - start) * scale} width={(shownTo - shownFrom) * scale}
           from={source} secondsPerPixel={secondsPerFrame / scale}
         />
       )}
+      {text && width > LABEL_WIDTH && <Type size={14} aria-hidden className="pointer-events-none ml-2 shrink-0" />}
       {width > LABEL_WIDTH && (
         <span className={`pointer-events-none relative truncate px-2 ${missing ? "text-bad" : ""}`}>{name}</span>
       )}

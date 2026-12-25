@@ -14,6 +14,7 @@ use ve_core::media::MediaRef;
 use ve_core::timeline::{Frame, NORMAL_SPEED};
 use ve_core::{Command, Project, Ticks, TimelineCommand};
 use ve_media::{import, still};
+use ve_storage::assets::{self, AssetKind};
 
 type Reply<T> = Result<T, UserError>;
 
@@ -31,21 +32,23 @@ fn shown_frame(project: &Project, frame: Frame) -> Reply<Frame> {
     Ok(frame)
 }
 
-/// ไว้ข้างไฟล์โปรเจกต์ใน `<ชื่อ>.assets/freeze` ถ้ายังไม่ได้บันทึกโปรเจกต์ ไว้ในโฟลเดอร์ข้อมูลของโปรแกรม
-fn freeze_folder(app: &AppHandle, project_path: Option<&Path>) -> Reply<PathBuf> {
+/// ที่เก็บไฟล์ที่โปรแกรมสร้างให้โปรเจกต์ ไว้ข้างไฟล์โปรเจกต์ใน `<ชื่อ>.assets/<kind>`
+/// ถ้ายังไม่ได้บันทึกโปรเจกต์ ไว้ในโฟลเดอร์ข้อมูลของโปรแกรม
+pub fn assets_folder(
+    app: &AppHandle,
+    project_path: Option<&Path>,
+    kind: AssetKind,
+) -> Reply<PathBuf> {
     let folder = match project_path {
-        Some(path) => {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            path.with_file_name(format!("{stem}.assets")).join("freeze")
-        }
+        Some(path) => assets::beside(path).join(kind.folder()),
         None => crate::data_dir(app)
             .map_err(UserError::internal)?
-            .join("freeze"),
+            .join(kind.folder()),
     };
     std::fs::create_dir_all(&folder).map_err(|e| {
         UserError::logged(
-            "FREEZE_FOLDER",
-            "สร้างโฟลเดอร์เก็บภาพนิ่งไม่ได้",
+            "ASSETS_FOLDER",
+            "สร้างโฟลเดอร์เก็บไฟล์ของโปรเจกต์ไม่ได้",
             "ตรวจว่ามีสิทธิ์เขียนในโฟลเดอร์ของโปรเจกต์ และดิสก์ยังมีที่ว่าง",
             format!("{}: {e}", folder.display()),
         )
@@ -71,10 +74,11 @@ pub async fn freeze_frame(app: AppHandle, frame: Frame, insert: bool) -> Reply<S
             .iter()
             .find(|t| t.clips.iter().any(|c| Some(c.id) == top))
             .map(|t| t.id);
-        let folder = freeze_folder(&app, path.as_deref())?;
+        let folder = assets_folder(&app, path.as_deref(), AssetKind::Freeze)?;
         let id = Uuid::new_v4();
         let name = format!(
-            "ภาพนิ่ง {} {}.png",
+            "{}{} {}.png",
+            AssetKind::Freeze.prefix(),
             timecode(&project, shown),
             &id.simple().to_string()[..6]
         );
@@ -96,6 +100,8 @@ pub async fn freeze_frame(app: AppHandle, frame: Frame, insert: bool) -> Reply<S
                 items: vec![PasteItem {
                     track,
                     media: id,
+                    sound: 0,
+                    text: None,
                     offset: 0,
                     duration,
                     source_in: Ticks(0),

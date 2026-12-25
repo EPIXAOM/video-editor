@@ -1,9 +1,9 @@
 use crate::session::{Session, Step};
 use crate::{Event, HEADER_LEN, MAX_SPEED, MIN_SPEED, PlaybackError, PreviewSource, Stats};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvError, Sender, TryRecvError, channel};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use ve_audio::{same_sources, same_timing};
 use ve_core::Project;
 use ve_core::timeline::{Frame, NORMAL_SPEED, TrackKind};
@@ -23,6 +23,7 @@ enum Message {
     Pause,
     AudioDelay(Duration),
     Speed(u32),
+    Silent(bool),
     Preview(PreviewSource),
     /// วาดภาพที่หยุดอยู่ใหม่
     Redraw,
@@ -37,18 +38,28 @@ enum Message {
 pub struct Player {
     sender: Sender<Message>,
     compare: Compare,
+    started: Started,
 }
+
+/// token ของการเล่นล่าสุดที่เริ่มดังแล้ว และเวลาที่เฟรมแรกปรากฏ
+type Started = Arc<Mutex<Option<(u32, Instant)>>>;
 
 impl Player {
     /// `tools` เป็น None เมื่อไม่พบ FFmpeg คำสั่งทั้งหมดจะไม่มีผล
     pub fn new(tools: Option<FfmpegTools>) -> Self {
         let (sender, receiver) = channel();
         let compare = Compare::default();
+        let started = Started::default();
         if let Some(tools) = tools {
             let compare = compare.clone();
-            std::thread::spawn(move || Engine::new(tools, compare).run(&receiver));
+            let started = started.clone();
+            std::thread::spawn(move || Engine::new(tools, compare, started).run(&receiver));
         }
-        Self { sender, compare }
+        Self {
+            sender,
+            compare,
+            started,
+        }
     }
 
     fn send(&self, message: Message) {
@@ -83,6 +94,17 @@ impl Player {
     }
 
     /// ถ้ากำลังเล่นอยู่จะเล่นต่อจากตำแหน่งเดิม
+    /// เล่นโดยไม่มีเสียงของ Timeline ใช้ตอนอัดเสียงพากย์โดยไม่ใส่หูฟัง
+    pub fn set_silent(&self, silent: bool) {
+        self.send(Message::Silent(silent));
+    }
+
+    /// เวลาที่เฟรมแรกของการเล่นด้วย `token` ปรากฏ None ถ้ายังไม่เริ่มหรือไม่ใช่การเล่นล่าสุด
+    pub fn started(&self, token: u32) -> Option<Instant> {
+        let started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        started.filter(|(t, _)| *t == token).map(|(_, at)| at)
+    }
+
     pub fn set_preview(&self, source: PreviewSource) {
         self.send(Message::Preview(source));
     }
@@ -111,6 +133,8 @@ struct Engine {
     stats: Stats,
     audio_delay: Duration,
     speed: u32,
+    silent: bool,
+    started: Started,
     preview: PreviewSource,
     /// ขนาดของภาพที่กำลังเล่น
     size: Option<FrameSize>,
@@ -127,7 +151,7 @@ struct Still {
 }
 
 impl Engine {
-    fn new(tools: FfmpegTools, compare: Compare) -> Self {
+    fn new(tools: FfmpegTools, compare: Compare, started: Started) -> Self {
         Self {
             tools,
             sink: Box::new(|_| {}),
@@ -140,6 +164,8 @@ impl Engine {
             stats: Stats::default(),
             audio_delay: Duration::ZERO,
             speed: NORMAL_SPEED,
+            silent: false,
+            started,
             preview: PreviewSource::default(),
             size: None,
             still: None,
@@ -220,6 +246,7 @@ impl Engine {
             }
             Message::AudioDelay(delay) => self.audio_delay = delay,
             Message::Speed(speed) => self.speed = speed.clamp(MIN_SPEED, MAX_SPEED),
+            Message::Silent(silent) => self.silent = silent,
             Message::Preview(source) => {
                 if self.preview != source {
                     self.keep_position();
@@ -269,7 +296,7 @@ impl Engine {
                 video,
                 size,
                 self.frame,
-                self.audio_delay,
+                (!self.silent).then_some(self.audio_delay),
                 self.speed,
             ));
         } else {
@@ -331,6 +358,13 @@ impl Engine {
             return;
         };
         let step = session.step();
+        if let Some(at) = session.started() {
+            // เปลี่ยนค่าระหว่างเล่นทำให้เริ่มใหม่ด้วย token เดิม เวลาที่ใช้คือครั้งแรก
+            let mut started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+            if started.is_none_or(|(token, _)| token != self.token) {
+                *started = Some((self.token, at));
+            }
+        }
         let problem = session.problem();
         let levels = session.levels();
         if let (Some(levels), Some(project)) = (levels, &self.project) {

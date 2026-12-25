@@ -112,6 +112,7 @@ mod tests {
                 duration: Some(Ticks(1)),
                 video: None,
                 audio: None,
+                more_audio: None,
             },
         }
     }

@@ -1,6 +1,7 @@
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import type { AudioFilter } from "../generated/AudioFilter";
 import type { TimelineCommand } from "../generated/TimelineCommand";
+import { useEdit } from "../editor/edit";
 import { api } from "../services/api";
 import { startGesture } from "../services/gesture";
 
@@ -21,6 +22,7 @@ const BANDS = [
 export function ResponseGraph({ filter, sampleRate, command }: {
   filter: AudioFilter; sampleRate: number; command: (values: [string, number][]) => TimelineCommand;
 }) {
+  const edit = useEdit();
   const svg = useRef<SVGSVGElement>(null);
   const [curve, setCurve] = useState<number[]>([]);
   const drag = useRef<ReturnType<typeof startGesture> | null>(null);
@@ -79,7 +81,7 @@ export function ResponseGraph({ filter, sampleRate, command }: {
           onPointerDown={(e) => {
             if (e.button !== 0) return;
             e.currentTarget.setPointerCapture(e.pointerId);
-            drag.current = startGesture();
+            drag.current = startGesture(edit);
           }}
           onPointerMove={(e) => move(e, band)} onPointerUp={end} onPointerCancel={end}
         >

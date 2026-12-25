@@ -1,12 +1,21 @@
 import type { Clip } from "../generated/Clip";
 import type { FrameRate } from "../generated/FrameRate";
+import type { Marker } from "../generated/Marker";
 import type { Project } from "../generated/Project";
 import type { PasteItem } from "../generated/PasteItem";
 import type { Track } from "../generated/Track";
 import type { TrackKind } from "../generated/TrackKind";
+import { fileName } from "../services/format";
 
 export const MIN_SCALE = 0.002;
 export const MAX_SCALE = 24;
+
+/** ชื่อไฟล์ หรือบรรทัดแรกของข้อความ */
+export function clipName(project: Project, clip: Clip): string {
+  if (clip.text) return clip.text.content.split("\n").find((line) => line.trim())?.trim() ?? "(ข้อความว่าง)";
+  const media = project.media.find((m) => m.id === clip.mediaId);
+  return media ? fileName(media.path) : "";
+}
 
 export const clipEnd = (clip: Clip) => clip.start + clip.duration;
 export const allClips = (project: Project, kind?: TrackKind) =>
@@ -20,6 +29,21 @@ export function formatTimecode(frame: number, rate: FrameRate): string {
   const seconds = Math.floor(frame / fps);
   const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frame % fps];
   return parts.map(pad).join(":");
+}
+
+/** รับเวลาที่เว้นหน่วยใหญ่ไว้ เช่น 5:12 คือ 5 วินาที 12 เฟรม null คืออ่านไม่ได้ */
+export function parseTimecode(text: string, rate: FrameRate): number | null {
+  const parts = text.trim().split(/[:.;]/);
+  if (parts.length > 4 || parts.some((p) => !/^\d{1,5}$/.test(p.trim()))) return null;
+  const [frames = 0, seconds = 0, minutes = 0, hours = 0] = parts.map(Number).reverse();
+  return ((hours * 60 + minutes) * 60 + seconds) * nominal(rate) + frames;
+}
+
+/** Marker ที่ไม่ได้ตั้งชื่อเรียกตามลำดับเวลา */
+export function markerName(marker: Marker, all: Marker[]): string {
+  if (marker.name) return marker.name;
+  const place = all.findIndex((m) => m.id === marker.id);
+  return `${marker.length > 0 ? "ช่วง" : "Marker"} ${place + 1}`;
 }
 
 /** ระยะห่างของขีดบนไม้บรรทัดเป็นเฟรม ให้ตัวเลขไม่ชนกัน */
@@ -38,10 +62,11 @@ export function linkedIds(project: Project, id: string): string[] {
   return clips.filter((c) => c.id === id || (link != null && c.link === link)).map((c) => c.id);
 }
 
-/** ขอบคลิปอื่น จุดเริ่ม และ Playhead */
+/** ขอบคลิปอื่น Marker จุดเริ่ม และ Playhead */
 export function snapPoints(project: Project, ignore: ReadonlySet<string>, playhead: number): number[] {
   const others = allClips(project).filter((c) => !ignore.has(c.id));
-  return [0, playhead, ...others.flatMap((c) => [c.start, clipEnd(c)])];
+  const marks = (project.markers ?? []).flatMap((m) => [m.start, m.start + m.length]);
+  return [0, playhead, ...marks, ...others.flatMap((c) => [c.start, clipEnd(c)])];
 }
 
 /** ขยับ `frame` ให้ขอบใดขอบหนึ่งตรงกับจุดที่ใกล้สุดในระยะ คืนตำแหน่งใหม่และจุดที่ดูดติด */
@@ -93,6 +118,8 @@ export function copyItems(project: Project, ids: ReadonlySet<string>): PasteItem
   const first = Math.min(...chosen.map(({ c }) => c.start));
   return chosen.map(({ track, c }) => ({
     track, media: c.mediaId, offset: c.start - first, duration: c.duration, sourceIn: c.sourceIn, speed: c.speed, link: c.link,
+    ...(c.sound ? { sound: c.sound } : {}),
+    ...(c.text ? { text: c.text } : {}),
     ...(c.transform ? { transform: c.transform } : {}),
     ...(c.effects ? { effects: c.effects } : {}),
     ...(c.transitions ? { transitions: c.transitions } : {}),

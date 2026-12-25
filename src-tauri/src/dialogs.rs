@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 use tauri::WebviewWindow;
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
-use ve_storage::preset;
+use ve_core::export::Container;
 use ve_storage::project_file::EXTENSION;
 
 const PROJECT_FILTER: &str = "โปรเจกต์ video-editor";
-const PRESET_FILTER: &str = "Preset ของ Effect";
 
 /// UI test กดหน้าต่างเลือกไฟล์ของ Windows ไม่ได้ จึงอ่านคำตอบจากไฟล์แทน
 /// มีเฉพาะ debug build
@@ -50,13 +49,23 @@ pub fn pick_save_path(window: &WebviewWindow, name: &str) -> Option<PathBuf> {
         .and_then(to_path)
 }
 
-pub fn pick_export_path(window: &WebviewWindow, name: &str) -> Option<PathBuf> {
+pub fn pick_export_path(
+    window: &WebviewWindow,
+    name: &str,
+    container: Container,
+) -> Option<PathBuf> {
     if let Some(paths) = scripted() {
         return paths.into_iter().next();
     }
+    let extension = container.extension();
+    let kind = if container.is_sound() {
+        "เสียง"
+    } else {
+        "วิดีโอ"
+    };
     builder(window)
-        .add_filter("วิดีโอ MP4", &["mp4"])
-        .set_file_name(format!("{name}.mp4"))
+        .add_filter(format!("{kind} {}", extension.to_uppercase()), &[extension])
+        .set_file_name(format!("{name}.{extension}"))
         .blocking_save_file()
         .and_then(to_path)
 }
@@ -72,24 +81,50 @@ pub fn pick_image_path(window: &WebviewWindow, name: &str) -> Option<PathBuf> {
         .and_then(to_path)
 }
 
-pub fn pick_preset_path(window: &WebviewWindow, name: &str) -> Option<PathBuf> {
+/// `kind` คือ (คำอธิบาย, นามสกุล) ของไฟล์ Preset
+pub fn pick_preset_path(
+    window: &WebviewWindow,
+    name: &str,
+    (about, extension): (&str, &str),
+) -> Option<PathBuf> {
     if let Some(paths) = scripted() {
         return paths.into_iter().next();
     }
     builder(window)
-        .add_filter(PRESET_FILTER, &[preset::EXTENSION])
-        .set_file_name(format!("{name}.{}", preset::EXTENSION))
+        .add_filter(about, &[extension])
+        .set_file_name(format!("{name}.{extension}"))
         .blocking_save_file()
         .and_then(to_path)
 }
 
-pub fn pick_preset(window: &WebviewWindow) -> Option<PathBuf> {
+pub fn pick_preset(window: &WebviewWindow, (about, extension): (&str, &str)) -> Option<PathBuf> {
     if let Some(paths) = scripted() {
         return paths.into_iter().next();
     }
     builder(window)
-        .add_filter(PRESET_FILTER, &[preset::EXTENSION])
+        .add_filter(about, &[extension])
         .blocking_pick_file()
+        .and_then(to_path)
+}
+
+pub fn pick_subtitles(window: &WebviewWindow) -> Option<PathBuf> {
+    if let Some(paths) = scripted() {
+        return paths.into_iter().next();
+    }
+    builder(window)
+        .add_filter("คำบรรยาย SRT และ WebVTT", &["srt", "vtt"])
+        .blocking_pick_file()
+        .and_then(to_path)
+}
+
+pub fn pick_subtitle_path(window: &WebviewWindow, name: &str) -> Option<PathBuf> {
+    if let Some(paths) = scripted() {
+        return paths.into_iter().next();
+    }
+    builder(window)
+        .add_filter("คำบรรยาย SRT", &["srt"])
+        .set_file_name(format!("{name}.srt"))
+        .blocking_save_file()
         .and_then(to_path)
 }
 

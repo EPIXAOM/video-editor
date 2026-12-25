@@ -68,6 +68,30 @@ pub fn foreground_workers() -> usize {
     std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 8))
 }
 
+/// โปรเจกต์จากเวอร์ชันก่อนรู้จักเฉพาะแทร็กเสียงแรกของไฟล์ อ่านแทร็กที่เหลือเพิ่มให้
+/// ไฟล์ที่หายหรืออ่านไม่ได้คงข้อมูลเดิมไว้ แล้วลองใหม่เมื่อเปิดครั้งหน้า
+pub fn find_sounds(tools: &FfmpegTools, media: &mut [MediaRef]) {
+    let jobs: Vec<Mutex<&mut MediaRef>> = media
+        .iter_mut()
+        .filter(|m| m.info.sounds_unknown())
+        .map(Mutex::new)
+        .collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..foreground_workers().min(jobs.len()) {
+            scope.spawn(|| {
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let Ok(mut media) = job.lock() else { continue };
+                    if let Ok(info) = probe(tools, &media.path) {
+                        media.info.audio = info.audio.or(media.info.audio.take());
+                        media.info.more_audio = info.more_audio;
+                    }
+                }
+            });
+        }
+    });
+}
+
 pub type Inspected = (PathBuf, Result<MediaRef>);
 
 /// อ่านหลายไฟล์พร้อมกัน คืนผลตามลำดับเดิม หรือ None ถ้าถูกยกเลิก

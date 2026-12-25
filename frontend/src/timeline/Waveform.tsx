@@ -5,8 +5,10 @@ import { peakColumns, useWaveform } from "../services/waveforms";
 let color: string | undefined;
 
 /** วาดเฉพาะช่วงที่เห็น เพราะคลิปยาวเมื่อขยายมากจะกว้างเกินขนาดสูงสุดของ canvas */
-export function Waveform({ media, left, width, from, secondsPerPixel }: {
+export function Waveform({ media, sound, left, width, from, secondsPerPixel }: {
   media: MediaRef;
+  /** แทร็กเสียงในไฟล์ */
+  sound: number;
   /** ระยะจากขอบซ้ายของคลิป */
   left: number;
   width: number;
@@ -15,7 +17,7 @@ export function Waveform({ media, left, width, from, secondsPerPixel }: {
   secondsPerPixel: number;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const peaks = useWaveform(media);
+  const peaks = useWaveform(media, sound);
   const pixels = Math.ceil(width);
 
   useLayoutEffect(() => {

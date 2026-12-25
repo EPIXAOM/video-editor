@@ -4669,7 +4669,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "ve-audio"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "nnnoiseless",
  "ve-core",
@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "ve-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "proptest",
  "serde",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "ve-export"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4705,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "ve-library"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "notify",
  "serde",
@@ -4719,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "ve-media"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4731,13 +4731,14 @@ dependencies = [
  "ve-audio",
  "ve-core",
  "ve-render",
+ "ve-text",
  "win32job",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "ve-playback"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "cpal",
  "rtrb",
@@ -4752,7 +4753,7 @@ dependencies = [
 
 [[package]]
 name = "ve-render"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -4763,7 +4764,7 @@ dependencies = [
 
 [[package]]
 name = "ve-storage"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "pathdiff",
  "rusqlite",
@@ -4774,6 +4775,21 @@ dependencies = [
  "ts-rs",
  "uuid",
  "ve-core",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "ve-text"
+version = "0.10.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "ts-rs",
+ "ve-core",
+ "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]
@@ -4790,7 +4806,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video-editor"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4812,6 +4828,7 @@ dependencies = [
  "ve-playback",
  "ve-render",
  "ve-storage",
+ "ve-text",
 ]
 
 [[package]]

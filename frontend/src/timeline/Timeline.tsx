@@ -1,10 +1,10 @@
-import { Magnet } from "lucide-react";
+import { AudioLines, Magnet, Unlink2 } from "lucide-react";
 import { type MouseEvent, type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Clip } from "../generated/Clip";
 import type { Track } from "../generated/Track";
-import type { CommandId } from "../commands";
+import { type CommandId, unlink } from "../commands";
 import { Button, CommandButton } from "../components/Button";
-import { ContextMenu, type MenuRequest } from "../components/ContextMenu";
+import { ContextMenu, type MenuEntry, type MenuRequest } from "../components/ContextMenu";
 import type { Project } from "../generated/Project";
 import { actions, useApp } from "../stores/app";
 import { player, usePlayer } from "../stores/player";
@@ -13,6 +13,8 @@ import {
 } from "../stores/timeline";
 import { useEffectCatalog } from "../editor/EffectsPanel";
 import { ClipBox } from "./ClipBox";
+import { MarkerGuides, MarkerStrip } from "./Markers";
+import { chosenSounds, soundName, soundsOf } from "./sounds";
 import { TrackHeader } from "./TrackHeader";
 import {
   allClips, clipEnd, formatTimecode, linkedIds, moveMarker, placeMarker, rulerStep, snap, snapPoints,
@@ -64,6 +66,9 @@ function Tools() {
       <CommandButton id="split" />
       <CommandButton id="removeClips" />
       <CommandButton id="closeGaps" />
+      <CommandButton id="addText" />
+      <CommandButton id="addMarker" />
+      <CommandButton id="recordVoice" />
       <span className="mx-1 h-5 w-px bg-line" />
       <CommandButton id="addVisualTrack" />
       <CommandButton id="addAudioTrack" />
@@ -193,8 +198,8 @@ function Tracks({ project }: { project: Project }) {
     e.preventDefault();
     e.stopPropagation();
     if (id && !chosen.has(id)) selectClips(new Set(linkedIds(project, id)), false);
-    const items: CommandId[] = id
-      ? ["split", "freezeInsert", "copyClips", "cutClips", "duplicateClips", "removeClips", "rippleDelete"]
+    const items: (CommandId | MenuEntry)[] = id
+      ? ["split", "freezeInsert", "copyClips", "cutClips", "duplicateClips", "removeClips", "rippleDelete", ...soundMenu(project, id)]
       : ["pasteClips", "pasteInsert", "selectAllClips", "closeGaps", "fitTimeline", "addVisualTrack", "addAudioTrack"];
     setMenu({ x: e.clientX, y: e.clientY, items });
   };
@@ -203,7 +208,7 @@ function Tracks({ project }: { project: Project }) {
   if (drag?.to != null) {
     const single = drag.mode === "move" && !drag.many;
     marker = (single ? moveMarker(project, drag.id, drag.to) : null) ?? drag.snappedAt;
-  } else if (mediaDrag && isOverTimeline(mediaDrag.x, mediaDrag.y)) {
+  } else if (mediaDrag && mediaDrag.ids.length > 0 && isOverTimeline(mediaDrag.x, mediaDrag.y)) {
     marker = placeMarker(project.tracks, frameAtX(mediaDrag.x));
   }
   const marquee = useMarquee(project);
@@ -212,13 +217,18 @@ function Tracks({ project }: { project: Project }) {
     useTimeline.setState({ menuTrack: track });
     setMenu({ x: e.clientX, y: e.clientY, items: ["renameTrack", "removeTrack", "addVisualTrack", "addAudioTrack"] });
   };
+  const markerMenu = (e: MouseEvent, items: MenuEntry[]) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, items });
+  };
   const from = (view.left - 200) / scale;
   const to = (view.left + view.width + 200) / scale;
 
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex w-44 shrink-0 flex-col border-r border-line bg-panel text-xs">
-        <div className="h-7 shrink-0 border-b border-line" />
+        <div className="flex h-12 shrink-0 items-end border-b border-line px-2 pb-0.5 text-[11px] text-muted">Marker (ลากเพื่อกำหนดช่วง)</div>
         <div
           ref={headers} className="min-h-0 flex-1 overflow-hidden"
           onWheel={(e) => {
@@ -239,7 +249,11 @@ function Tracks({ project }: { project: Project }) {
           style={{ width: end * scale + view.width / 2 }}
           onContextMenu={(e) => openMenu(e, null)}
         >
-          <Ruler from={from} to={to} scale={scale} project={project} />
+          <div className="sticky top-0 z-20">
+            <Ruler from={from} to={to} scale={scale} project={project} />
+            <MarkerStrip project={project} scale={scale} from={from} to={to} openMenu={markerMenu} />
+          </div>
+          <MarkerGuides project={project} scale={scale} from={from} to={to} />
           {rows.map((t) => (
             <div
               key={t.id} aria-label={t.name} role="listbox" aria-multiselectable data-track={t.id}
@@ -263,7 +277,7 @@ function Tracks({ project }: { project: Project }) {
             </div>
           ))}
           {end === 0 && !mediaDrag && (
-            <p className="pointer-events-none absolute left-0 top-12 text-center text-sm text-muted" style={{ width: view.width }}>
+            <p className="pointer-events-none absolute left-0 top-16 text-center text-sm text-muted" style={{ width: view.width }}>
               ลากไฟล์จากด้านบนมาวางที่นี่ หรือดับเบิลคลิกที่ไฟล์
             </p>
           )}
@@ -288,7 +302,7 @@ function Tracks({ project }: { project: Project }) {
           className="pointer-events-none fixed z-50 rounded-md border border-line bg-raised px-3 py-1.5 text-sm shadow-xl"
           style={{ left: mediaDrag.x + 12, top: mediaDrag.y + 12 }}
         >
-          {mediaDrag.ids.length} ไฟล์
+          {[mediaDrag.folders > 0 && `${mediaDrag.folders} โฟลเดอร์`, mediaDrag.ids.length > 0 && `${mediaDrag.ids.length} ไฟล์`].filter(Boolean).join(" · ")}
         </div>
       )}
     </div>
@@ -313,12 +327,52 @@ function TransitionMarks({ project, track, scale, from, to }: { project: Project
         aria-label={sound ? `${name} ของเสียง` : `Transition ${name}`} title={held ? `${name} (${sound ? "เสียงสำรองไม่พอ" : "มีช่วงที่ภาพค้าง"})` : name}
         className={`absolute top-0.5 z-10 h-4 overflow-hidden rounded-sm border border-black/60 bg-ink/80 px-1 text-left text-[10px] leading-3.5 whitespace-nowrap text-base-bg ${silent(track) ? "opacity-40" : ""}`}
         style={{ left: v.start * scale, width: Math.max(4, (v.end - v.start) * scale) }}
-        onClick={() => useApp.setState({ clips: new Set(linkedIds(project, v.clip)), selection: new Set(), anchor: null })}
+        onClick={() => useApp.setState({ clipTab: sound ? "sound" : "effects", textTab: "effects", clips: new Set(linkedIds(project, v.clip)), selection: new Set(), anchor: null })}
       >
         {(v.end - v.start) * scale > 40 && (held ? `⚠ ${name}` : name)}
       </button>
     );
   });
+}
+
+/** เลือกแทร็กเสียงของไฟล์ แยก และรวมเสียงกับคลิปที่คลิก */
+function soundMenu(project: Project, id: string): (CommandId | MenuEntry)[] {
+  const clip = allClips(project).find((c) => c.id === id);
+  const media = project.media.find((m) => m.id === clip?.mediaId);
+  const sounds = media ? soundsOf(media) : [];
+  if (!media || sounds.length === 0) return [];
+  const group = new Set(linkedIds(project, id));
+  const visual = allClips(project, "visual").some((c) => group.has(c.id));
+  const chosen = chosenSounds(project, id);
+  const choose = async (wanted: number[]) => {
+    await actions.editTimeline({ type: "setSounds", clip: id, sounds: wanted });
+    // ถ้าเอาเสียงที่คลิกออก ให้เลือกคลิปที่เหลือในชุดเดิม
+    const after = useApp.getState().view?.project;
+    const left = after && allClips(after).find((c) => group.has(c.id));
+    if (left) selectClips(new Set(linkedIds(after, left.id)), false);
+  };
+  const entries: (CommandId | MenuEntry)[] = [];
+  if (sounds.length > 1 || visual) {
+    entries.push({ heading: sounds.length > 1 ? `เสียงในไฟล์ (${sounds.length} แทร็ก)` : "เสียงในไฟล์" });
+    sounds.forEach((_, i) => {
+      const checked = chosen.includes(i);
+      entries.push({
+        label: soundName(media, i), checked,
+        // คลิปที่ไม่เหลือทั้งภาพและเสียงคือการลบคลิป
+        disabled: checked && !visual && chosen.length === 1,
+        run: () => void choose(checked ? chosen.filter((s) => s !== i) : [...chosen, i]),
+      });
+    });
+    if (chosen.length < sounds.length && sounds.length > 1) {
+      entries.push({ label: "ใช้เสียงทุกแทร็ก", icon: AudioLines, run: () => void choose(sounds.map((_, i) => i)) });
+    }
+  }
+  entries.push({ heading: "เสียงกับคลิป" }, "unlinkSound");
+  if (allClips(project, "audio").some((c) => c.id === id) && group.size > 2) {
+    entries.push({ label: "แยกเฉพาะเสียงนี้", icon: Unlink2, run: () => void unlink([id], [id]) });
+  }
+  entries.push("linkSound");
+  return entries;
 }
 
 /** ตำแหน่งชั่วคราวของคลิประหว่างลาก */
@@ -410,7 +464,7 @@ function Ruler({ from, to, scale, project }: { from: number; to: number; scale: 
   return (
     <div
       data-testid="ruler" onPointerDown={scrub} onPointerMove={scrub}
-      className="sticky top-0 z-20 h-7 cursor-ew-resize overflow-hidden border-b border-line bg-panel text-[11px] text-muted tabular-nums select-none"
+      className="relative h-7 cursor-ew-resize overflow-hidden border-b border-line bg-panel text-[11px] text-muted tabular-nums select-none"
     >
       {marks.map((f) => (
         <span key={f} className="pointer-events-none absolute inset-y-0 border-l border-line pt-1 pl-1" style={{ left: f * scale }}>

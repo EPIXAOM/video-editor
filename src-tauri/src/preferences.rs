@@ -5,6 +5,7 @@ use crate::diagnostics::background;
 use crate::error::UserError;
 use crate::media_commands::find_anywhere;
 use crate::state::{AppState, lock};
+use crate::voice_commands::VoiceSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tauri::ipc::{Channel, Response};
@@ -22,7 +23,7 @@ type Reply<T> = Result<T, UserError>;
 const KEY: &str = "preferences";
 const GIGABYTE: u64 = 1_000_000_000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
@@ -36,6 +37,19 @@ pub struct Preferences {
     pub freeze_seconds: u32,
     /// คีย์ลัดที่ผู้ใช้เปลี่ยนจากค่าเริ่มต้น ตามชื่อคำสั่ง null คือไม่ใช้คีย์
     pub shortcuts: BTreeMap<String, Option<Shortcut>>,
+    pub voice: VoiceSettings,
+    /// โฟลเดอร์ใน Smart Bin ที่ปักไว้บนแถบไฟล์
+    pub bin_pins: Vec<BinPin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BinPin {
+    /// id ของ Smart Bin
+    pub bin: String,
+    /// ตำแหน่งของโฟลเดอร์เป็นตัวพิมพ์เล็ก null คือตัว Smart Bin เอง
+    pub folder: Option<String>,
+    pub name: String,
 }
 
 /// ใช้ `KeyboardEvent.code` จึงทำงานแม้คีย์บอร์ดเป็นภาษาไทย
@@ -49,6 +63,9 @@ pub struct Shortcut {
 
 const MAX_SHORTCUTS: usize = 500;
 const MAX_NAME: usize = 64;
+const MAX_PINS: usize = 200;
+/// ตำแหน่งที่ยาวที่สุดของ Windows ภาษาไทยใช้ 3 byte ต่อตัว
+const MAX_PATH: usize = 32_767 * 3;
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -59,6 +76,8 @@ impl Default for Preferences {
             cache_gigabytes: 20,
             freeze_seconds: 2,
             shortcuts: BTreeMap::new(),
+            voice: VoiceSettings::default(),
+            bin_pins: Vec::new(),
         }
     }
 }
@@ -77,6 +96,7 @@ impl Preferences {
     fn checked(mut self) -> Self {
         self.cache_gigabytes = self.cache_gigabytes.clamp(1, 1000);
         self.freeze_seconds = self.freeze_seconds.clamp(1, 60);
+        self.voice = self.voice.checked();
         // ค่าจากไฟล์ที่เสียหรือแก้มือ ไม่ให้ใหญ่เกินไป ชื่อคำสั่งที่ไม่รู้จักหน้าจอจะไม่ใช้เอง
         let fits = |name: &String, key: &Option<Shortcut>| {
             name.len() <= MAX_NAME
@@ -85,6 +105,11 @@ impl Preferences {
                     .is_none_or(|k| !k.code.is_empty() && k.code.len() <= MAX_NAME)
         };
         self.shortcuts.retain(|name, key| fits(name, key));
+        self.bin_pins.retain(|p| {
+            let path = p.folder.as_ref().map_or(0, String::len);
+            p.bin.len() <= MAX_NAME && !p.name.is_empty() && p.name.len().max(path) <= MAX_PATH
+        });
+        self.bin_pins.truncate(MAX_PINS);
         while self.shortcuts.len() > MAX_SHORTCUTS {
             self.shortcuts.pop_last();
         }
@@ -202,7 +227,7 @@ pub async fn cancel_proxies(state: State<'_, AppState>) -> Reply<()> {
 
 /// ค่าความดังหนึ่ง byte ต่อ 10 ms
 #[tauri::command]
-pub async fn media_waveform(app: AppHandle, id: Uuid) -> Reply<Response> {
+pub async fn media_waveform(app: AppHandle, id: Uuid, sound: u32) -> Reply<Response> {
     let state = app.state::<AppState>();
     let media = find_anywhere(&state, id)?;
     let _permit = state
@@ -213,7 +238,7 @@ pub async fn media_waveform(app: AppHandle, id: Uuid) -> Reply<Response> {
     let tools = app.state::<Tools>().get()?.clone();
     let cache = state.cache.clone();
     background(move || {
-        let peaks = waveform::load_or_create(&tools, &media, &cache.waveforms)?;
+        let peaks = waveform::load_or_create(&tools, &media, sound, &cache.waveforms)?;
         Ok(Response::new(peaks))
     })
     .await
@@ -234,6 +259,16 @@ mod tests {
         assert_eq!(loaded.cache_gigabytes, 1);
         db.set_setting(KEY, r#"{"quality":"eighth"}"#).unwrap();
         assert_eq!(Preferences::load(&db), Preferences::default());
+    }
+
+    #[test]
+    fn pins_are_kept_and_broken_ones_dropped() {
+        let db = Database::in_memory().unwrap();
+        let text = r#"{"binPins":[{"bin":"a","folder":null,"name":"กล้อง"},{"bin":"a","folder":"c:\\x","name":""}]}"#;
+        db.set_setting(KEY, text).unwrap();
+        let pins = Preferences::load(&db).bin_pins;
+        assert_eq!(pins.len(), 1);
+        assert_eq!((pins[0].name.as_str(), &pins[0].folder), ("กล้อง", &None));
     }
 
     #[test]

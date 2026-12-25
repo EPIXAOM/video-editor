@@ -44,11 +44,13 @@ before(async () => {
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press("Shift+KeyZ");
   await page.getByRole("tab", { name: "Effects", exact: true }).click();
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
 });
 after(() => app?.crash());
 
 test("items explain themselves until a clip is chosen, then a click adds the effect", async () => {
   await page.keyboard.press("Home");
+  await page.getByRole("listbox", { name: "เสียง 1", exact: true }).click({ position: { x: 200, y: 20 } });
   await page.getByText("เลือกคลิปภาพบน Timeline ก่อน จึงใส่ได้").waitFor();
   assert.ok(await button("ใส่ เบลอ").isDisabled());
   await clips().nth(0).click({ position: { x: 60, y: 40 } });

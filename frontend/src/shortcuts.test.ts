@@ -10,7 +10,7 @@ globalThis.localStorage = {
   length: 0,
 };
 const { commands } = await import("./commands");
-const { applyShortcuts, changedFromDefault, conflicts, currentKeys, defaultKeys, keyText, toKey } = await import("./shortcuts");
+const { applyShortcuts, assignKey, changedFromDefault, conflicts, currentKeys, defaultKeys, keyText, toKey } = await import("./shortcuts");
 
 describe("shortcuts", () => {
   it("the defaults only share keys between commands that work in different situations", () => {
@@ -22,6 +22,19 @@ describe("shortcuts", () => {
     const found = conflicts(keys);
     expect(found.get("split")).toEqual(["fullscreen"]);
     expect(found.get("fullscreen")).toEqual(["split"]);
+  });
+
+  it("moves a key from the command that had it, together with its follower", () => {
+    const space = defaultKeys().play!;
+    const { keys, taken } = assignKey(defaultKeys(), "split", space);
+    expect(taken).toEqual(["play"]);
+    expect([keys.split, keys.play, keys.pause]).toEqual([space, null, null]);
+    expect(conflicts(keys).size).toBe(0);
+    const back = assignKey(keys, "play", space);
+    expect(back.taken).toEqual(["split"]);
+    expect(back.keys.pause).toEqual(space);
+    // คู่ที่ใช้คีย์ร่วมกันได้ไม่ถือว่าแย่งกัน
+    expect(assignKey(defaultKeys(), "remove", defaultKeys().removeClips!).taken).toEqual([]);
   });
 
   it("stores only what differs from the defaults", () => {

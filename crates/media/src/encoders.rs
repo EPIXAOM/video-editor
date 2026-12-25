@@ -2,26 +2,7 @@ use crate::{FfmpegTools, MediaError, process};
 use serde::Serialize;
 use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub enum EncoderBackend {
-    Nvenc,
-    Amf,
-    QuickSync,
-    Software,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export)]
-pub enum Codec {
-    #[serde(rename = "H.264")]
-    H264,
-    #[serde(rename = "H.265")]
-    H265,
-    #[serde(rename = "AV1")]
-    Av1,
-}
+pub use ve_core::export::{Codec, EncoderBackend};
 
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export)]
@@ -49,6 +30,10 @@ const ENCODERS: [(&str, Codec, EncoderBackend); 12] = [
     ("libkvazaar", Codec::H265, EncoderBackend::Software),
     ("libsvtav1", Codec::Av1, EncoderBackend::Software),
 ];
+
+pub fn names() -> impl Iterator<Item = &'static str> {
+    ENCODERS.iter().map(|(name, _, _)| *name)
+}
 
 pub fn find(name: &str) -> Option<(Codec, EncoderBackend)> {
     let found = ENCODERS.iter().find(|(n, _, _)| *n == name);

@@ -156,7 +156,7 @@ test("track settings survive save and reopen", async () => {
   await page.keyboard.press("Control+S");
   await page.getByText("บันทึกแล้ว").waitFor();
   const saved = JSON.parse(readFileSync(project, "utf8"));
-  assert.equal(saved.schemaVersion, 7);
+  assert.equal(saved.schemaVersion, 11);
   await button("หน้าแรก").click();
   await page.getByRole("button", { name: /หลาย track/ }).click();
   await header("ข้อความ").waitFor();

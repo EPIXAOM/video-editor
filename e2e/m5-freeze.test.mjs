@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { answerDialog, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, dropFiles, ffmpeg, launch, openPreferences, resetWork, work } from "./driver.mjs";
 
 const numbered = join(work, "หมายเลข.mp4");
 const saved = join(work, "เฟรม.png");
@@ -114,10 +114,9 @@ test("inserting a freeze frame splits the clip, pushes the rest and undoes in on
 });
 
 test("the length of inserted freeze frames can be set in preferences", async () => {
-  await page.keyboard.press("Control+Comma");
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("ความยาวภาพนิ่งจาก Freeze Frame").selectOption("1");
-  await dialog.getByRole("button", { name: "เสร็จ" }).click();
+  const dialog = await openPreferences(page, "ทั่วไป");
+  await dialog.getByLabel("ความยาวภาพนิ่ง").selectOption("1");
+  await dialog.getByRole("button", { name: "ปิด", exact: true }).click();
   await playhead(30);
   await page.keyboard.press("Shift+F");
   await waitRanges("ภาพ 1", [[0, 30], [30, 60], [60, 150]]);

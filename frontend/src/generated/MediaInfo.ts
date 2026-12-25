@@ -8,4 +8,12 @@ export type MediaInfo = { kind: MediaKind, container: string,
 /**
  * ภาพนิ่งไม่มีความยาว
  */
-duration: Ticks | null, video: VideoInfo | null, audio: AudioInfo | null, };
+duration: Ticks | null, video: VideoInfo | null, 
+/**
+ * แทร็กเสียงแรกของไฟล์
+ */
+audio: AudioInfo | null, 
+/**
+ * แทร็กเสียงที่เหลือตามลำดับในไฟล์ None คือข้อมูลจากเวอร์ชันที่ยังไม่อ่านส่วนนี้
+ */
+moreAudio?: Array<AudioInfo>, };

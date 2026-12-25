@@ -125,6 +125,10 @@ fn explain(e: &PlaybackError) -> UserError {
             "ตรวจอุปกรณ์เสียงใน Windows แล้วกดเล่นอีกครั้ง",
             detail,
         ),
+        // ตัวเล่นไม่เปิดไมค์
+        PlaybackError::NoMicrophone
+        | PlaybackError::Microphone(_)
+        | PlaybackError::MicrophoneDenied(_) => UserError::internal(e),
     }
 }
 

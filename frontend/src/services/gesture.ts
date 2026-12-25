@@ -7,7 +7,7 @@ let nextId = 1;
  * การลากค่าหนึ่งครั้ง ส่งเฉพาะคำสั่งล่าสุดเมื่อคำสั่งก่อนหน้าเสร็จ จึงไม่ค้างคิว
  * ทุกคำสั่งของการลากเดียวกันเลิกทำได้ในครั้งเดียว
  */
-export function startGesture() {
+export function startGesture(edit: (command: TimelineCommand, gesture: number) => Promise<void> = actions.editTimeline) {
   const id = nextId++;
   let pending: TimelineCommand[] = [];
   let running: Promise<void> | null = null;
@@ -15,7 +15,7 @@ export function startGesture() {
     while (pending.length > 0) {
       const commands = pending;
       pending = [];
-      for (const command of commands) await actions.editTimeline(command, id);
+      for (const command of commands) await edit(command, id);
     }
     running = null;
   };

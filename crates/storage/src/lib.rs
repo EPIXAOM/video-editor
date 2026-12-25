@@ -1,12 +1,16 @@
 //! การเก็บข้อมูลลงดิสก์: ไฟล์ Project, ไฟล์กู้คืน และฐานข้อมูลของโปรแกรม
 
+pub mod assets;
 pub mod atomic;
 pub mod audio_preset;
 pub mod backup;
 pub mod database;
+pub mod export_preset;
 pub mod preset;
 pub mod project_file;
 pub mod recovery;
+pub mod recycle;
+mod text_preset;
 
 use std::path::{Path, PathBuf};
 

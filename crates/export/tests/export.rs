@@ -8,10 +8,14 @@ use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 use ve_core::audio::{Filter, FilterKind};
 use ve_core::edit::Edge;
+use ve_core::export::{AudioCodec, Container, EncoderBackend, ExportOptions, builtin_presets};
 use ve_core::media::{FrameRate, MediaRef};
 use ve_core::transition::TransitionKind;
 use ve_core::{Command, History, Project, Settings, TimelineCommand as T};
-use ve_export::{ExportError, ExportSettings, Finished, Phase, Progress, Quality, export};
+use ve_export::{
+    ExportError, ExportRange, ExportSettings, Finished, Phase, Progress, export, output_frames,
+    plan, source_frame,
+};
 use ve_media::decode::{FrameSize, FrameStream};
 use ve_media::encoders::{self, Codec};
 use ve_media::{FfmpegTools, probe, test_pattern};
@@ -91,10 +95,13 @@ fn run(h: &mut History, command: T) {
 fn settings(output: PathBuf, encoder: &str) -> ExportSettings {
     ExportSettings {
         output,
-        width: 1280,
-        height: 720,
-        quality: Quality::High,
         encoder: encoder.into(),
+        range: None,
+        options: ExportOptions {
+            codec: encoders::find(encoder).map_or(Codec::H264, |(codec, _)| codec),
+            short_side: Some(720),
+            ..ExportOptions::default()
+        },
     }
 }
 
@@ -115,8 +122,11 @@ fn indexes(path: &Path, rate: FrameRate) -> Vec<u32> {
     found
 }
 
+static ENCODERS: LazyLock<Vec<encoders::EncoderStatus>> =
+    LazyLock::new(|| encoders::check_all(&TOOLS));
+
 fn usable(codecs: &[Codec]) -> Vec<&'static str> {
-    let all = encoders::check_all(&TOOLS).into_iter();
+    let all = ENCODERS.iter();
     all.filter(|e| e.usable && codecs.contains(&e.codec))
         .map(|e| e.name)
         .collect()
@@ -143,9 +153,10 @@ fn every_encoder_keeps_the_exact_frames() {
     let expected: Vec<u32> = (0..37).chain(71..120).collect();
     assert_eq!(project.end(), 86);
 
-    let encoders = usable(&[Codec::H264, Codec::H265]);
+    let encoders = usable(&[Codec::H264, Codec::H265, Codec::Av1]);
     assert!(encoders.contains(&"libopenh264"), "{encoders:?}");
     assert!(encoders.contains(&"libkvazaar"), "{encoders:?}");
+    assert!(encoders.contains(&"libsvtav1"), "{encoders:?}");
     for encoder in encoders {
         let output = dir.join(format!("{encoder}.mp4"));
         let finished = go(&project, &settings(output.clone(), encoder)).unwrap();
@@ -261,12 +272,9 @@ fn near(got: [u8; 3], want: (u8, u8, u8)) -> bool {
     got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 8)
 }
 
-/// เสียงในไฟล์ต้องเริ่มตรงกับภาพ ไม่ช้าเพราะ AAC
-#[test]
-fn sound_starts_with_its_picture() {
-    let dir = folder("sync");
+/// เงียบ 1 วินาที แล้วมีเสียงพร้อมภาพขาว
+fn beep(dir: &Path) -> PathBuf {
     let source = dir.join("beep.mkv");
-    // เงียบ 1 วินาที แล้วมีเสียงพร้อมภาพขาว
     ffmpeg(
         &[
             "-f",
@@ -288,6 +296,14 @@ fn sound_starts_with_its_picture() {
         ],
         &source,
     );
+    source
+}
+
+/// เสียงในไฟล์ต้องเริ่มตรงกับภาพ ไม่ช้าเพราะ AAC
+#[test]
+fn sound_starts_with_its_picture() {
+    let dir = folder("sync");
+    let source = beep(&dir);
     let project = history(FPS30, &[&source]).current();
     let output = dir.join("out.mp4");
     go(&project, &settings(output.clone(), "libopenh264")).unwrap();
@@ -393,8 +409,9 @@ fn each_problem_has_its_own_error() {
     assert!(matches!(result, Err(ExportError::UnknownEncoder(_))));
 
     let mut odd = out("a.mp4");
-    odd.width = 1281;
-    assert!(matches!(go(&project, &odd), Err(ExportError::BadSize)));
+    odd.options.short_side = Some(721);
+    let refused = go(&project, &odd);
+    assert!(matches!(refused, Err(ExportError::Conflict(_))));
 
     // เครื่องที่ไม่มีการ์ดของค่ายนั้น
     let status = encoders::check_all(&TOOLS);
@@ -549,8 +566,7 @@ fn export_matches_the_preview_with_layers_and_keyframes() {
     let project = h.current();
 
     let output = dir.join("layers.mp4");
-    let mut export_settings = settings(output.clone(), usable(&[Codec::H264])[0]);
-    export_settings.quality = Quality::High;
+    let export_settings = settings(output.clone(), usable(&[Codec::H264])[0]);
     go(&project, &export_settings).unwrap();
 
     let size = FrameSize::preview(&project.settings, PreviewQuality::Full);
@@ -678,8 +694,7 @@ fn effect_order_changes_preview_and_export_alike() {
             .unwrap();
         let output = dir.join(name);
         if !output.exists() {
-            let mut s = settings(output.clone(), usable(&[Codec::H264])[0]);
-            s.quality = Quality::High;
+            let s = settings(output.clone(), usable(&[Codec::H264])[0]);
             go(project, &s).unwrap();
         }
         let mut exported = Vec::new();
@@ -755,8 +770,7 @@ fn transitions_export_as_previewed() {
     }
     let project = h.current();
     let output = dir.join("out.mp4");
-    let mut s = settings(output.clone(), usable(&[Codec::H264])[0]);
-    s.quality = Quality::High;
+    let s = settings(output.clone(), usable(&[Codec::H264])[0]);
     let done = go(&project, &s).unwrap();
     drop(done);
     let size = FrameSize::preview(&project.settings, PreviewQuality::Full);
@@ -765,6 +779,50 @@ fn transitions_export_as_previewed() {
         TimelineVideo::new(TOOLS.clone(), project.clone(), size, frame)
             .read_into(&mut preview)
             .unwrap();
+        let mut exported = Vec::new();
+        let mut stream = FrameStream::at(&TOOLS, &output, FPS30.ticks(frame), size, FPS30).unwrap();
+        assert!(stream.read_into(&mut exported).unwrap());
+        let psnr = luma_psnr(&preview, &exported, 640 * 360);
+        println!("frame {frame}: PSNR {psnr:.1} dB");
+        assert!(psnr > 33.0, "frame {frame}: {psnr}");
+    }
+}
+
+/// ข้อความทุกแบบสำเร็จรูปส่งออกมาเหมือนที่เห็นใน Preview รวมช่วงที่กำลังเคลื่อนไหว
+#[test]
+fn texts_export_as_previewed() {
+    use ve_core::text::title_presets;
+    use ve_media::decode::PreviewQuality;
+    use ve_media::timeline_video::TimelineVideo;
+
+    let dir = folder("texts");
+    let mut h = history(FPS30, &[]);
+    let mut small = h.current().settings.clone();
+    (small.width, small.height) = (640, 360);
+    h.apply(Command::ChangeSettings(small)).unwrap();
+    let mut frames = Vec::new();
+    for (i, preset) in title_presets().iter().enumerate() {
+        let (text, x, y) = preset.fitted(640, 360);
+        let at = i as i64 * 40;
+        frames.extend([at + 5, at + 25]);
+        let text = Box::new(text);
+        run(&mut h, T::AddText { text, x, y, at });
+    }
+    // ไม่มีไฟล์สื่อเลย มีแต่ข้อความก็ส่งออกได้
+    let project = h.current();
+    let output = dir.join("out.mp4");
+    let s = settings(output.clone(), usable(&[Codec::H264])[0]);
+    drop(go(&project, &s).unwrap());
+    let size = FrameSize::preview(&project.settings, PreviewQuality::Full);
+    for frame in frames {
+        let mut preview = Vec::new();
+        TimelineVideo::new(TOOLS.clone(), project.clone(), size, frame)
+            .read_into(&mut preview)
+            .unwrap();
+        assert!(
+            preview[..640 * 360].iter().any(|v| *v > 60),
+            "frame {frame} is empty"
+        );
         let mut exported = Vec::new();
         let mut stream = FrameStream::at(&TOOLS, &output, FPS30.ticks(frame), size, FPS30).unwrap();
         assert!(stream.read_into(&mut exported).unwrap());
@@ -821,8 +879,7 @@ fn colour_exports_as_previewed_and_compare_stays_in_the_preview() {
     );
     let project = h.current();
     let output = dir.join("out.mp4");
-    let mut s = settings(output.clone(), usable(&[Codec::H264])[0]);
-    s.quality = Quality::High;
+    let s = settings(output.clone(), usable(&[Codec::H264])[0]);
     go(&project, &s).unwrap();
 
     let size = FrameSize::preview(&project.settings, PreviewQuality::Full);
@@ -940,4 +997,308 @@ fn sound_is_exported_exactly_as_previewed() {
     assert_eq!((preview.len(), export.len()), (expected, expected));
     assert!(preview == export, "the preview and the export differ");
     assert!(export.iter().any(|s| s.abs() > 0.05));
+}
+
+/// วางแผนแบบเดียวกับหน้าจอ แล้วส่งออกด้วยตัวเข้ารหัสที่แผนเลือก
+fn go_planned(project: &Arc<Project>, output: PathBuf, options: ExportOptions) -> Finished {
+    let plan = plan(&project.settings, project.end(), options, Some(&ENCODERS));
+    assert!(plan.adjusted.is_empty(), "{:?}", plan.adjusted);
+    let settings = ExportSettings {
+        output,
+        encoder: plan.encoder.unwrap_or_default(),
+        range: None,
+        options: plan.options,
+    };
+    let finished = go(project, &settings).unwrap_or_else(|e| panic!("{settings:?}: {e}"));
+    assert_eq!(finished.frames, plan.frames);
+    finished
+}
+
+/// ทุก Preset ที่มากับโปรแกรม ทั้งด้วยการ์ดจอ (ถ้ามี) และด้วย CPU ต้องผ่านการตรวจไฟล์อัตโนมัติ
+#[test]
+fn every_builtin_preset_exports_and_passes_the_check() {
+    let dir = folder("presets");
+    let source = numbered_with_sound(&dir);
+    let project = history(FPS30, &[&source]).current();
+    for preset in builtin_presets() {
+        if preset.options.container.is_sound() {
+            let extension = preset.options.container.extension();
+            let output = dir.join(format!("{}.{extension}", preset.name));
+            go_planned(&project, output.clone(), preset.options);
+            assert!(probe::probe(&TOOLS, &output).unwrap().video.is_none());
+            continue;
+        }
+        for backend in [None, Some(EncoderBackend::Software)] {
+            let options = ExportOptions {
+                backend,
+                ..preset.options.clone()
+            };
+            let output = dir.join(format!("{} {backend:?}.mp4", preset.name));
+            let finished = go_planned(&project, output.clone(), options);
+            let video = probe::probe(&TOOLS, &output).unwrap().video.unwrap();
+            let side = preset.options.short_side.unwrap_or(1080);
+            assert_eq!(video.height, side, "{}", preset.name);
+            // ย่อกลับแล้วต้องได้เฟรมเดิมครบตามลำดับ
+            let all: Vec<u32> = (0..30).collect();
+            assert_eq!(indexes(&output, FPS30), all, "{}", preset.name);
+            println!(
+                "{} {backend:?}: {} bytes {:.1}s",
+                preset.name, finished.bytes, finished.seconds
+            );
+        }
+    }
+}
+
+/// วิดีโอ 1 วินาทีที่ฝังหมายเลขเฟรมและมีเสียง
+fn numbered_with_sound(dir: &Path) -> PathBuf {
+    let silent = numbered(dir, 1);
+    let path = dir.join("numbered-sound.mkv");
+    let silent = silent.to_str().unwrap().to_owned();
+    let sound = "sine=440:r=48000:d=1";
+    ffmpeg(
+        &[
+            "-i", &silent, "-f", "lavfi", "-i", sound, "-c:v", "copy", "-c:a", "flac",
+        ],
+        &path,
+    );
+    path
+}
+
+/// ทุกคู่ของชนิดไฟล์กับ Codec ที่หน้าจอยอมให้เลือก ต้องส่งออกได้จริง
+#[test]
+fn every_allowed_file_combination_works() {
+    let dir = folder("containers");
+    let source = numbered_with_sound(&dir);
+    let project = history(FPS30, &[&source]).current();
+    let all: Vec<u32> = (0..30).collect();
+    use AudioCodec::{Aac, Flac, Opus, Pcm};
+    let mut jobs = Vec::new();
+    for (container, codecs, sounds) in [
+        (
+            Container::Mp4,
+            &[Codec::H264, Codec::H265, Codec::Av1][..],
+            &[Aac][..],
+        ),
+        (Container::Mov, &[Codec::H264, Codec::H265], &[Aac, Pcm]),
+        (
+            Container::Mkv,
+            &[Codec::H264, Codec::H265, Codec::Av1],
+            &[Aac, Opus, Flac, Pcm],
+        ),
+    ] {
+        for codec in codecs {
+            for audio_codec in sounds {
+                for ten_bit in [false, true] {
+                    // 10-bit ของ H.265 ต้องมีการ์ดจอ
+                    let possible = match codec {
+                        Codec::H264 => false,
+                        Codec::H265 => usable(&[Codec::H265]).len() > 1,
+                        Codec::Av1 => true,
+                    };
+                    if ten_bit && (!possible || *audio_codec != Aac) {
+                        continue;
+                    }
+                    jobs.push(ExportOptions {
+                        container,
+                        codec: *codec,
+                        audio_codec: *audio_codec,
+                        ten_bit,
+                        short_side: Some(720),
+                        ..ExportOptions::default()
+                    });
+                }
+            }
+        }
+    }
+    for (i, options) in jobs.into_iter().enumerate() {
+        let what = format!("{options:?}");
+        let output = dir.join(format!("{i}.{}", options.container.extension()));
+        go_planned(&project, output.clone(), options);
+        assert_eq!(indexes(&output, FPS30), all, "{what}");
+    }
+}
+
+/// เสียงทุกแบบในทุกชนิดไฟล์ต้องเริ่มตรงกับภาพ
+#[test]
+fn every_sound_codec_stays_in_sync() {
+    let dir = folder("sync-all");
+    let source = beep(&dir);
+    let project = history(FPS30, &[&source]).current();
+    for (container, audio_codec, sample_rate) in [
+        (Container::Mp4, AudioCodec::Aac, None),
+        (Container::Mp4, AudioCodec::Aac, Some(96_000)),
+        (Container::Mov, AudioCodec::Aac, Some(44_100)),
+        (Container::Mov, AudioCodec::Pcm, None),
+        (Container::Mkv, AudioCodec::Aac, None),
+        (Container::Mkv, AudioCodec::Opus, None),
+        (Container::Mkv, AudioCodec::Flac, Some(44_100)),
+        (Container::Mkv, AudioCodec::Pcm, Some(96_000)),
+    ] {
+        let output = dir.join(format!(
+            "{container:?}-{audio_codec:?}.{}",
+            container.extension()
+        ));
+        let options = ExportOptions {
+            container,
+            audio_codec,
+            sample_rate,
+            short_side: Some(720),
+            frame_rate: Some(FrameRate { num: 60, den: 1 }),
+            backend: Some(EncoderBackend::Software),
+            ..ExportOptions::default()
+        };
+        go_planned(&project, output.clone(), options);
+        let sound = sound_starts(&output);
+        let picture = picture_starts(&output);
+        assert!(
+            (sound - picture).abs() < 0.004,
+            "{container:?} {audio_codec:?}: sound {sound} picture {picture}"
+        );
+    }
+}
+
+/// เวลาที่ภาพเปลี่ยนเป็นขาว อ่านจากเวลาจริงในไฟล์
+fn picture_starts(path: &Path) -> f64 {
+    let filter = "blackdetect=d=0.1:pix_th=0.3";
+    let out = Process::new(&TOOLS.ffmpeg)
+        .args(["-copyts", "-i"])
+        .arg(path)
+        .args(["-map", "0:v", "-vf", filter, "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    let (_, after) = text.split_once("black_end:").expect("a black part");
+    after.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// เวลาที่เสียงเริ่ม อ่านจากเวลาจริงในไฟล์
+fn sound_starts(path: &Path) -> f64 {
+    let out = Process::new(&TOOLS.ffmpeg)
+        .args(["-copyts", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:a",
+            "-af",
+            "silencedetect=n=-20dB:d=0.1",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    let (_, after) = text.split_once("silence_end: ").expect("a silent part");
+    after.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// เปลี่ยน frame rate แล้วภาพยังตรงเวลา ไม่เพี้ยนสะสม
+#[test]
+fn another_frame_rate_keeps_the_timing() {
+    let dir = folder("rates");
+    let source = numbered(&dir, 4);
+    let project = history(FPS30, &[&source]).current();
+    for (num, den) in [(60, 1), (24, 1), (24_000, 1001), (25, 1)] {
+        let rate = FrameRate { num, den };
+        let output = dir.join(format!("{num}.mp4"));
+        let options = ExportOptions {
+            frame_rate: Some(rate),
+            short_side: Some(720),
+            ..ExportOptions::default()
+        };
+        go_planned(&project, output.clone(), options);
+        let wanted: Vec<u32> = (0..output_frames(FPS30, rate, 120))
+            .map(|f| source_frame(FPS30, rate, f) as u32)
+            .collect();
+        assert_eq!(indexes(&output, rate), wanted, "{num}/{den}");
+    }
+}
+
+fn ranged(output: PathBuf, options: ExportOptions, start: i64, end: i64) -> ExportSettings {
+    ExportSettings {
+        range: Some(ExportRange { start, end }),
+        options,
+        ..settings(output, "libopenh264")
+    }
+}
+
+/// ส่งออกเฉพาะช่วงได้เฟรมของช่วงนั้นพอดี และเสียงยังตรงกับภาพ
+#[test]
+fn a_range_has_exactly_its_own_frames_and_sound() {
+    let dir = folder("range");
+    let project = history(FPS30, &[&numbered(&dir, 4)]).current();
+    let output = dir.join("part.mp4");
+    let options = ExportOptions {
+        short_side: Some(720),
+        ..ExportOptions::default()
+    };
+    let finished = go(&project, &ranged(output.clone(), options.clone(), 37, 80)).unwrap();
+    assert_eq!(finished.frames, 43);
+    assert_eq!(indexes(&output, FPS30), (37..80).collect::<Vec<_>>());
+    // ท้ายช่วงที่เลย Timeline ถูกตัดที่ท้าย Timeline
+    let slow = ExportOptions {
+        frame_rate: Some(FrameRate { num: 15, den: 1 }),
+        ..options.clone()
+    };
+    go(&project, &ranged(output.clone(), slow, 100, 999)).unwrap();
+    let shown = indexes(&output, FrameRate { num: 15, den: 1 });
+    assert_eq!(shown, (100..120).step_by(2).collect::<Vec<_>>());
+    for (start, end) in [(50, 50), (60, 20), (120, 500)] {
+        let result = go(
+            &project,
+            &ranged(output.clone(), options.clone(), start, end),
+        );
+        assert!(matches!(result, Err(ExportError::EmptyRange)), "{result:?}");
+    }
+
+    // เสียงและภาพเริ่มพร้อมกันที่วินาทีที่ 1 เมื่อเริ่มส่งออกที่ 0.5 จึงต้องเริ่มที่ 0.5
+    let project = history(FPS30, &[&beep(&dir)]).current();
+    go(&project, &ranged(output.clone(), options, 15, 45)).unwrap();
+    let (sound, picture) = (sound_starts(&output), picture_starts(&output));
+    assert!((sound - 0.5).abs() < 0.004 && (picture - 0.5).abs() < 0.004);
+}
+
+/// ไฟล์เสียงทุกชนิดเปิดได้ ไม่มีภาพ และเสียงอยู่ตรงเวลา
+#[test]
+fn sound_alone_is_exported_in_every_format() {
+    let dir = folder("sound-only");
+    let mut h = history(FPS30, &[&beep(&dir)]);
+    for container in Container::SOUND {
+        for (start, end, wanted) in [(0, 60, 1.0), (15, 45, 0.5)] {
+            let output = dir.join(format!("{start}.{}", container.extension()));
+            let options = ExportOptions {
+                container,
+                ..ExportOptions::default()
+            };
+            go(&h.current(), &ranged(output.clone(), options, start, end)).unwrap();
+            let info = probe::probe(&TOOLS, &output).unwrap();
+            assert!(info.video.is_none() && info.audio.is_some());
+            let begins = sound_starts(&output);
+            // -copyts อ่านเวลาดิบ จึงรวมส่วนที่ MP3 เติมไว้ด้านหน้า
+            assert!(
+                (begins - wanted).abs() < 0.03,
+                "{container:?} starts at {begins}"
+            );
+        }
+    }
+    let track = h.current().tracks[1].id;
+    run(
+        &mut h,
+        T::SetTrack {
+            track,
+            locked: None,
+            hidden: None,
+            muted: Some(true),
+            solo: None,
+            gain_db: None,
+        },
+    );
+    let wav = ExportOptions {
+        container: Container::Wav,
+        ..ExportOptions::default()
+    };
+    let output = dir.join("silent.wav");
+    let result = go(&h.current(), &ranged(output.clone(), wav, 0, 60));
+    assert!(matches!(result, Err(ExportError::NoSound)), "{result:?}");
+    assert!(!output.exists());
 }

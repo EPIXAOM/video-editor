@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { answerDialog, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, clipTab, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
 
 let app;
 let page;
@@ -58,6 +58,7 @@ before(async () => {
   await blur();
   await page.keyboard.press("Shift+KeyZ");
   await clips().nth(1).click({ position: { x: 60, y: 40 } });
+  await clipTab(page, "เอฟเฟกต์");
   await field("Transition ต้นคลิป").waitFor();
 });
 after(() => app?.crash());
@@ -70,6 +71,10 @@ test("a dissolve mixes both clips at the cut and says that pictures are held", a
   await goTo(30);
   const [r, , b] = await colour();
   assert.ok(r > 90 && r < 150 && b > 90 && b < 150, `mixed at the cut: ${r} ${b}`);
+  // คลิกแถบบน Timeline เปิดแท็บของ Transition ให้เอง
+  await clipTab(page, "ภาพ");
+  await page.locator("[data-transition]").click();
+  await field("Transition ต้นคลิป").waitFor();
   // คลิปหน้าเห็น Transition เดียวกันที่ท้ายคลิป
   await clips().nth(0).click({ position: { x: 60, y: 40 } });
   await waitFor(async () => (await field("Transition ท้ายคลิป").inputValue()) === "crossDissolve", "shared with the clip before");
@@ -104,6 +109,7 @@ test("the effects page adds a fade out, and the preview button plays it", async 
   await blur();
   await page.keyboard.press("Control+Digit3");
   assert.equal(await page.getByRole("tab", { name: "Effects", exact: true }).getAttribute("aria-selected"), "true");
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await clips().nth(1).click({ position: { x: 60, y: 40 } });
   await page.getByRole("tab", { name: "Transition", exact: true }).click();
   await button("ใส่ Fade Out").click();

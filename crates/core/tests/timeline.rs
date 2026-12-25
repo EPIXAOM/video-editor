@@ -6,6 +6,7 @@ use ve_core::audio::{Filter, FilterKind};
 use ve_core::edit::Edge;
 use ve_core::effect::{Effect, EffectKind, INTENSITY};
 use ve_core::media::*;
+use ve_core::motion::Placement;
 use ve_core::timeline::{Clip, TrackKind};
 use ve_core::transform::{Interpolation, ParamKind, Transform};
 use ve_core::transition::TransitionKind;
@@ -14,6 +15,7 @@ use ve_core::{Command, EditError, History, Project, Settings, Ticks, TimelineCom
 const AV: usize = 0;
 const SOUND: usize = 1;
 const STILL: usize = 2;
+const RECORDING: usize = 4;
 
 fn media(kind: MediaKind, frames: i64, rate: FrameRate, audio: bool) -> MediaRef {
     let video = VideoInfo {
@@ -27,6 +29,7 @@ fn media(kind: MediaKind, frames: i64, rate: FrameRate, audio: bool) -> MediaRef
         codec: String::new(),
         sample_rate: 48_000,
         channels: 2,
+        title: None,
     };
     let id = Uuid::new_v4();
     MediaRef {
@@ -40,6 +43,7 @@ fn media(kind: MediaKind, frames: i64, rate: FrameRate, audio: bool) -> MediaRef
             duration: (kind != MediaKind::Image).then(|| rate.ticks(frames)),
             video: (kind != MediaKind::Audio).then_some(video),
             audio: audio.then_some(audio_info),
+            more_audio: None,
         },
     }
 }
@@ -57,7 +61,11 @@ fn history(rate: FrameRate) -> History {
         media(MediaKind::Audio, 70, rate, true),
         media(MediaKind::Image, 0, rate, false),
         media(MediaKind::Video, 40, rate, false),
+        media(MediaKind::Video, 90, rate, true),
     ];
+    // ไฟล์จากโปรแกรมอัดจอที่แยกเสียงเกม ไมค์ และเพลง
+    let first = project.media[RECORDING].info.audio.clone().unwrap();
+    project.media[RECORDING].info.more_audio = Some(vec![first; 2]);
     History::opened(project)
 }
 
@@ -241,6 +249,9 @@ fn sample_positions_never_drift() {
 
 #[derive(Debug, Clone)]
 enum Step {
+    Sounds(usize, u32),
+    Unlink(usize, usize),
+    Link(usize, usize),
     Place(usize, Option<i64>),
     Move(usize, i64),
     Trim(usize, bool, i64),
@@ -277,6 +288,8 @@ enum Step {
     MoveFilter(usize, usize, u32),
     RemoveFilter(usize, usize),
     Chain(usize, usize, bool),
+    AddText(i64),
+    SetText(usize, bool, i64),
     Undo,
     Redo,
 }
@@ -284,7 +297,10 @@ enum Step {
 fn step() -> impl Strategy<Value = Step> {
     let at = -20..600_i64;
     prop_oneof![
-        4 => (0..4_usize, prop::option::of(at.clone())).prop_map(|(m, a)| Step::Place(m, a)),
+        5 => (0..5_usize, prop::option::of(at.clone())).prop_map(|(m, a)| Step::Place(m, a)),
+        3 => (any::<usize>(), 0..8_u32).prop_map(|(c, s)| Step::Sounds(c, s)),
+        3 => (any::<usize>(), any::<usize>()).prop_map(|(a, b)| Step::Unlink(a, b)),
+        4 => (any::<usize>(), any::<usize>()).prop_map(|(a, b)| Step::Link(a, b)),
         4 => (any::<usize>(), at.clone()).prop_map(|(c, a)| Step::Move(c, a)),
         4 => (any::<usize>(), any::<bool>(), at.clone()).prop_map(|(c, e, a)| Step::Trim(c, e, a)),
         3 => (at.clone(), prop::option::of(any::<usize>())).prop_map(|(a, c)| Step::Split(a, c)),
@@ -297,7 +313,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => any::<usize>().prop_map(Step::RippleDelete),
         3 => (any::<usize>(), any::<bool>(), at.clone()).prop_map(|(c, e, a)| Step::RippleTrim(c, e, a)),
         2 => (any::<usize>(), any::<usize>(), -300..300_i64).prop_map(|(a, b, by)| Step::MoveMany(a, b, by)),
-        3 => (0..4_usize, 0..600_i64, any::<bool>()).prop_map(|(m, a, i)| Step::PlaceMode(m, a, i)),
+        3 => (0..5_usize, 0..600_i64, any::<bool>()).prop_map(|(m, a, i)| Step::PlaceMode(m, a, i)),
         2 => (any::<usize>(), 0..600_i64, any::<bool>()).prop_map(|(c, a, i)| Step::Copy(c, a, i)),
         3 => (any::<usize>(), prop::sample::select(vec![5_u32, 10, 25, 50, 67, 100, 150, 200, 333, 1000, 1001]))
             .prop_map(|(c, s)| Step::Speed(c, s)),
@@ -326,6 +342,8 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (any::<usize>(), any::<usize>(), 0..9_u32).prop_map(|(t, n, to)| Step::MoveFilter(t, n, to)),
         1 => (any::<usize>(), any::<usize>()).prop_map(|(t, n)| Step::RemoveFilter(t, n)),
         1 => (any::<usize>(), 0..6_usize, any::<bool>()).prop_map(|(t, p, r)| Step::Chain(t, p, r)),
+        3 => at.clone().prop_map(Step::AddText),
+        1 => (any::<usize>(), any::<bool>(), at.clone()).prop_map(|(c, e, d)| Step::SetText(c, e, d)),
         1 => Just(Step::Undo),
         1 => Just(Step::Redo),
     ]
@@ -385,6 +403,20 @@ proptest! {
                 Step::Chain(t, p, replace) => {
                     T::ApplyFilters { track: bus(t), filters: ve_core::audio::chain_presets()[p].filters.clone(), replace }
                 }
+                Step::AddText(at) => T::AddText { text: Box::default(), x: 0.0, y: 1e9, at },
+                Step::SetText(c, enter, duration) => {
+                    use ve_core::text::{TextMotion, TextPatch};
+                    let motion = Some(TextMotion::Pop);
+                    let patch = if enter {
+                        TextPatch { enter: motion, enter_duration: Some(duration), ..TextPatch::default() }
+                    } else {
+                        TextPatch { exit: motion, exit_duration: Some(duration), ..TextPatch::default() }
+                    };
+                    T::SetText { clips: vec![pick(c)], patch: Box::new(patch) }
+                }
+                Step::Sounds(c, bits) => T::SetSounds { clip: pick(c), sounds: (0..3).filter(|s| bits & (1 << s) != 0).collect() },
+                Step::Unlink(a, b) => T::Unlink { clips: vec![pick(a), pick(b)] },
+                Step::Link(a, b) => T::Link { clips: vec![pick(a), pick(b)] },
                 Step::Undo => { h.undo(); continue }
                 Step::Redo => { h.redo(); continue }
                 Step::Place(m, at) => T::Place { media: vec![project.media[m].id], at, track: None, mode: None },
@@ -463,7 +495,7 @@ proptest! {
                         .flat_map(|t| t.clips.iter().map(move |c| (t.id, c)))
                         .filter(|(_, c)| c.id == id || (link.is_some() && c.link == link))
                         .map(|(track, c)| ve_core::edit::PasteItem {
-                            track, media: c.media_id, offset: 0, duration: c.duration, source_in: c.source_in, speed: c.speed, link: c.link,
+                            track, media: c.media_id, sound: c.sound, text: c.text.clone(), offset: 0, duration: c.duration, source_in: c.source_in, speed: c.speed, link: c.link,
                             transform: c.transform.clone(), effects: c.effects.clone(), transitions: c.transitions.clone(), volume: c.volume.clone(),
                         })
                         .collect();
@@ -968,6 +1000,8 @@ fn paste_copies_with_new_links_and_move_clips_keeps_spacing() {
         .map(|(track, c)| PasteItem {
             track,
             media: c.media_id,
+            sound: c.sound,
+            text: None,
             offset: c.start,
             duration: 50,
             source_in: c.source_in,
@@ -1373,9 +1407,11 @@ fn copies_keep_their_look_and_frame_rate_changes_keep_keyframe_times() {
         volume: ve_core::timeline::full_volume(),
         track,
         media: visual.media_id,
+        text: None,
         offset: 0,
         duration: 10,
         source_in: visual.source_in,
+        sound: 0,
         speed: 100,
         link: None,
         transform: visual.transform.clone(),
@@ -1746,6 +1782,9 @@ fn a_set_of_effects_is_applied_with_fresh_ids() {
             clips: both.clone(),
             effects: preset.clone(),
             replace: false,
+            motion: None,
+            placement: Placement::Start,
+            keep_place: false,
         },
     )
     .unwrap();
@@ -1761,6 +1800,9 @@ fn a_set_of_effects_is_applied_with_fresh_ids() {
             clips: both,
             effects: preset,
             replace: true,
+            motion: None,
+            placement: Placement::Start,
+            keep_place: false,
         },
     )
     .unwrap();
@@ -1775,7 +1817,10 @@ fn a_set_of_effects_is_applied_with_fresh_ids() {
             T::ApplyEffects {
                 clips: vec![id],
                 effects: vec![broken],
-                replace: false
+                replace: false,
+                motion: None,
+                placement: Placement::Start,
+                keep_place: false,
             }
         )
         .is_err()

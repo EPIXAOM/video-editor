@@ -1,6 +1,7 @@
 //! เล่น Timeline ให้ภาพตามเสียง และแสดงภาพนิ่ง ณ ตำแหน่งที่เลือก
 
 mod engine;
+pub mod microphone;
 mod output;
 mod session;
 mod sound;
@@ -33,6 +34,12 @@ pub enum PlaybackError {
     Media(#[from] MediaError),
     #[error("audio device: {0}")]
     Device(String),
+    #[error("there is no microphone")]
+    NoMicrophone,
+    #[error("microphone: {0}")]
+    Microphone(String),
+    #[error("windows does not allow the microphone: {0}")]
+    MicrophoneDenied(String),
 }
 
 /// ภาพและเสียงที่ออกไปแล้วในการเล่นครั้งหนึ่ง

@@ -1,7 +1,7 @@
 //! เปลี่ยนค่าของ Project หลังตัดต่อไปแล้ว โดยให้เนื้อหาอยู่ ณ เวลาเดิม
 
-use crate::media::MediaKind;
-use crate::timeline::{Clip, ClipId, Frame, at_speed, available_frames};
+use crate::timeline::{Clip, ClipId, Frame, Source, at_speed};
+use crate::transform::ParamKind;
 use crate::{EditError, Project, Settings, Ticks};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -11,6 +11,13 @@ pub(crate) fn change_settings(project: &mut Project, settings: Settings) -> Resu
     let old = project.settings.frame_rate;
     let new = settings.frame_rate;
     let (old_rate, new_rate) = (old, new);
+    let (width, height) = (settings.width, settings.height);
+    let (was_width, was_height) = (project.settings.width, project.settings.height);
+    if (width, height) != (was_width, was_height) {
+        let across = f64::from(width) / f64::from(was_width);
+        let down = f64::from(height) / f64::from(was_height);
+        scale_texts(project, across, down);
+    }
     project.settings = settings;
     if old == new {
         return Ok(());
@@ -41,11 +48,11 @@ pub(crate) fn change_settings(project: &mut Project, settings: Settings) -> Resu
         // คลิปที่สั้นกว่าหนึ่งเฟรมของอัตราใหม่ยังต้องเหลืออย่างน้อยหนึ่งเฟรม
         let start = new.nearest(old, clip.start).max(earliest);
         let end = new.nearest(old, clip.end()).max(start + 1);
-        let media = project
-            .find_media(clip.media_id)
-            .ok_or(EditError::UnknownMedia(clip.media_id))?;
+        let source_of_clip = project.source_of(&clip)?;
         let mut duration = end - start;
-        if media.info.kind != MediaKind::Image {
+        if let Source::Media(media) = source_of_clip
+            && !source_of_clip.is_still()
+        {
             // ขอบคลิปขยับไม่เกินครึ่งเฟรม เลื่อนจุดเริ่มในไฟล์ตามเพื่อให้ภาพและเสียงอยู่ที่เวลาเดิม
             let moved = at_speed(
                 Ticks(new.ticks(start).0 - old.ticks(clip.start).0),
@@ -55,7 +62,7 @@ pub(crate) fn change_settings(project: &mut Project, settings: Settings) -> Resu
             let last = media.info.duration.map_or(0, |d| d.0 - new.ticks(1).0);
             let source = (clip.source_in.0 + moved).min(last).max(0);
             clip.source_in = Ticks(source);
-            duration = duration.min(available_frames(media, clip.source_in, clip.speed, new));
+            duration = duration.min(source_of_clip.available(clip.source_in, clip.speed, new));
         }
         if duration < 1 {
             return Err(EditError::DoesNotFit(clip.media_id));
@@ -75,13 +82,37 @@ pub(crate) fn change_settings(project: &mut Project, settings: Settings) -> Resu
             let transitions = own.transitions.retimed(|d| new_rate.nearest(old_rate, d));
             *clip = Clip {
                 id,
+                sound: own.sound,
                 transform: own.transform,
                 effects: own.effects,
                 transitions,
                 volume: own.volume,
+                text: own.text,
                 ..new.clone()
             };
         }
     }
+    for marker in &mut project.markers {
+        let end = new_rate.nearest(old_rate, marker.start + marker.length);
+        let point = marker.length == 0;
+        marker.start = new_rate.nearest(old_rate, marker.start);
+        // ช่วงยังเป็นช่วงแม้สั้นกว่าหนึ่งเฟรมของอัตราใหม่
+        marker.length = if point {
+            0
+        } else {
+            (end - marker.start).max(1)
+        };
+    }
     Ok(())
+}
+
+/// ภาพและวิดีโอถูกย่อขยายให้พอดีกรอบเอง ข้อความเก็บขนาดเป็นพิกเซลจึงต้องย่อขยายตาม
+fn scale_texts(project: &mut Project, across: f64, down: f64) {
+    for clip in project.tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        let Some(text) = &mut clip.text else { continue };
+        **text = text.scaled(across.min(down));
+        for (kind, by) in [(ParamKind::X, across), (ParamKind::Y, down)] {
+            clip.transform.param_mut(kind).scale(by, &kind.range());
+        }
+    }
 }

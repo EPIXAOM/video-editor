@@ -196,18 +196,18 @@ fn a_waveform_lines_up_with_the_sound() {
     let tone = "aevalsrc='if(between(t,1,1.5),0.5*sin(2*PI*440*t),0)|0':s=44100:d=3";
     ffmpeg(&["-f", "lavfi", "-i", tone], &path);
     let media = import::inspect(&TOOLS, &path).unwrap();
-    let peaks = waveform::load_or_create(&TOOLS, &media, &dir).unwrap();
+    let peaks = waveform::load_or_create(&TOOLS, &media, 0, &dir).unwrap();
     assert!((300..=302).contains(&peaks.len()), "{}", peaks.len());
     assert!(peaks[..98].iter().all(|p| *p < 3));
     assert!(peaks[102..148].iter().all(|p| (120..=134).contains(p)));
     assert!(peaks[152..].iter().all(|p| *p < 3));
     std::fs::remove_file(&path).unwrap();
-    let again = waveform::load_or_create(&TOOLS, &media, &dir).unwrap();
+    let again = waveform::load_or_create(&TOOLS, &media, 0, &dir).unwrap();
     assert_eq!(again, peaks, "read from the cache");
     let unknown = MediaRef {
         id: Uuid::new_v4(),
         fingerprint: "other".into(),
         ..media
     };
-    assert!(waveform::load_or_create(&TOOLS, &unknown, &dir).is_err());
+    assert!(waveform::load_or_create(&TOOLS, &unknown, 0, &dir).is_err());
 }

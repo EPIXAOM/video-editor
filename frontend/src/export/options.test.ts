@@ -1,26 +1,20 @@
 import { expect, test } from "vitest";
-import type { EncoderStatus } from "../generated/EncoderStatus";
-import { defaultEncoder, exportSizes, formatRemaining } from "./options";
+import type { ExportField } from "../generated/ExportField";
+import { formatBitrate, formatRemaining, optionKey, valueOf } from "./options";
 
-const project = (width: number, height: number) => ({
-  width, height, frameRate: { num: 30, den: 1 }, sampleRate: 48000,
+test("a choice survives the trip through a select box", () => {
+  const values = [null, 720, true, "H.265", { num: 24000, den: 1001 }];
+  const field: ExportField = {
+    key: "x", label: "x", selected: 0, blocked: null,
+    choices: values.map((value) => ({ value, label: "", blocked: null })),
+  };
+  for (const value of values) expect(valueOf(field, optionKey(value))).toEqual(value);
+  expect(new Set(values.map(optionKey)).size).toBe(values.length);
 });
 
-test("sizes keep the shape, stay even and never grow", () => {
-  expect(exportSizes(project(1920, 1080))).toEqual([
-    { width: 1920, height: 1080 }, { width: 1280, height: 720 }, { width: 854, height: 480 },
-  ]);
-  expect(exportSizes(project(1080, 1920))[1]).toEqual({ width: 720, height: 1280 });
-  expect(exportSizes(project(320, 240))).toEqual([{ width: 320, height: 240 }]);
-});
-
-test("the first usable encoder of the codec is chosen", () => {
-  const encoder = (name: string, codec: "H.264" | "H.265", usable: boolean): EncoderStatus => ({
-    name, codec, usable, backend: "software", detail: null,
-  });
-  const all = [encoder("a", "H.264", false), encoder("b", "H.265", true), encoder("c", "H.264", true)];
-  expect(defaultEncoder(all, "H.264")).toBe("c");
-  expect(defaultEncoder(all.slice(0, 2), "H.264")).toBeNull();
+test("bitrates are short", () => {
+  expect(formatBitrate(9_953_280)).toBe("10.0 Mbps");
+  expect(formatBitrate(39_813_120)).toBe("40 Mbps");
 });
 
 test("remaining time is easy to read", () => {

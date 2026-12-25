@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, Ref } from "react";
 import { type AppCommand, type CommandId, commands, tooltip } from "../commands";
 import { useApp } from "../stores/app";
 import { usePreferences } from "../stores/preferences";
@@ -13,7 +13,7 @@ export function Button({
   variant = "normal",
   className = "",
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof STYLE }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof STYLE; ref?: Ref<HTMLButtonElement> }) {
   return (
     <button
       type="button"

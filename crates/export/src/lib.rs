@@ -1,12 +1,14 @@
-//! ส่งออก Timeline เป็น MP4 โดยใช้ตัวอ่านภาพและเสียงชุดเดียวกับ Preview
+//! ส่งออก Timeline เป็นไฟล์วิดีโอ โดยใช้ตัวอ่านภาพและเสียงชุดเดียวกับ Preview
 
 mod pipeline;
+mod plan;
 mod settings;
 mod system;
 mod verify;
 
 pub use pipeline::{Finished, Phase, Progress, export, mixed_sound};
-pub use settings::{ExportSettings, Quality};
+pub use plan::{Choice, Field, Plan, output_frames, output_size, plan, source_frame};
+pub use settings::{ExportRange, ExportSettings};
 use std::path::PathBuf;
 use ve_media::MediaError;
 
@@ -14,8 +16,14 @@ use ve_media::MediaError;
 pub enum ExportError {
     #[error("the timeline is empty")]
     EmptyTimeline,
+    #[error("the range is outside the timeline")]
+    EmptyRange,
+    #[error("there is no sound to export")]
+    NoSound,
     #[error("width and height must be even and between 64 and 8192")]
     BadSize,
+    #[error("these settings do not work together: {0}")]
+    Conflict(String),
     #[error("unknown encoder {0}")]
     UnknownEncoder(String),
     #[error("missing source files: {0:?}")]

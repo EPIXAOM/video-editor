@@ -14,7 +14,10 @@ pub const EXTENSION: &str = "rvproj";
 /// v5 (M7) เพิ่ม Effect และ Transition ของคลิป
 /// v6 (M8) เพิ่ม Effect ชนิด Color และเส้นโค้งของมัน
 /// v7 (M9) เพิ่ม Filter, Pan, Gain ก่อน Filter, Master, ระดับเสียงของคลิป และ Transition ของเสียง
-pub const SCHEMA_VERSION: u32 = 7;
+/// v8 (M10) เพิ่มคลิปข้อความ
+/// v9 เพิ่มแทร็กเสียงที่สองขึ้นไปของไฟล์
+/// v10 เพิ่ม Marker และ track คำบรรยาย
+pub const SCHEMA_VERSION: u32 = 11;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

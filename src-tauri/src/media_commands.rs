@@ -4,7 +4,9 @@ use crate::dialogs;
 use crate::error::UserError;
 use crate::state::{AppState, SessionView};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::ipc::{Channel, Response};
@@ -47,6 +49,7 @@ pub struct ImportReport {
 pub async fn import_dialog(
     app: AppHandle,
     window: WebviewWindow,
+    into: Option<Uuid>,
     progress: Channel<ImportProgress>,
 ) -> Reply<Option<ImportReport>> {
     background(move || {
@@ -54,16 +57,17 @@ pub async fn import_dialog(
         if paths.is_empty() {
             return Ok(None);
         }
-        import_files(&app, paths, &progress).map(Some)
+        import_files(&app, paths, into, &progress).map(Some)
     })
     .await
 }
 
-/// นำเข้าทุกไฟล์ที่รองรับ รวมโฟลเดอร์ย่อย
+/// นำเข้าทุกไฟล์ที่รองรับ รวมโฟลเดอร์ย่อย และจัดเป็นโฟลเดอร์แบบเดียวกันในโปรเจกต์
 #[tauri::command]
 pub async fn import_folder_dialog(
     app: AppHandle,
     window: WebviewWindow,
+    into: Option<Uuid>,
     progress: Channel<ImportProgress>,
 ) -> Reply<Option<ImportReport>> {
     background(move || {
@@ -71,7 +75,7 @@ pub async fn import_folder_dialog(
         if folders.is_empty() {
             return Ok(None);
         }
-        import_files(&app, folders, &progress).map(Some)
+        import_files(&app, folders, into, &progress).map(Some)
     })
     .await
 }
@@ -81,9 +85,10 @@ pub async fn import_folder_dialog(
 pub async fn import_paths(
     app: AppHandle,
     paths: Vec<PathBuf>,
+    into: Option<Uuid>,
     progress: Channel<ImportProgress>,
 ) -> Reply<ImportReport> {
-    background(move || import_files(&app, paths, &progress)).await
+    background(move || import_files(&app, paths, into, &progress)).await
 }
 
 #[tauri::command]
@@ -94,6 +99,7 @@ pub fn cancel_import(state: State<'_, AppState>) {
 fn import_files(
     app: &AppHandle,
     paths: Vec<PathBuf>,
+    into: Option<Uuid>,
     progress: &Channel<ImportProgress>,
 ) -> Reply<ImportReport> {
     let state = app.state::<AppState>();
@@ -113,12 +119,21 @@ fn import_files(
     let _ = progress.send(ImportProgress { done: 0, total: 0 });
     let paths = expand_folders(paths, running.cancelled())?;
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
-    let mut known: HashSet<String> = project.media.iter().map(|m| lower(&m.path)).collect();
+    let present = project.media.iter().map(|m| (lower(&m.path), m.id));
+    let present: HashMap<String, Uuid> = present.collect();
+    // ชื่อโฟลเดอร์แต่ละชั้นของไฟล์ ไฟล์ที่มีอยู่แล้วแต่ยังไม่ได้จัดก็ลงโฟลเดอร์ด้วย
+    let mut places: HashMap<String, Vec<String>> = HashMap::new();
+    let mut items: Vec<(Vec<String>, Uuid)> = Vec::new();
     let mut fresh: Vec<PathBuf> = Vec::new();
     let mut already_present = 0;
-    for path in paths {
+    for (path, folders) in paths {
         let path = std::path::absolute(&path).unwrap_or(path);
-        if known.insert(lower(&path)) {
+        let key = lower(&path);
+        if let Some(id) = present.get(&key) {
+            items.push((folders, *id));
+            already_present += 1;
+        } else if let Entry::Vacant(place) = places.entry(key) {
+            place.insert(folders);
             fresh.push(path);
         } else {
             already_present += 1;
@@ -154,14 +169,23 @@ fn import_files(
         }
     }
     let added = count(media.len());
+    items.extend(media.iter().map(|m| {
+        let folders = places.remove(&lower(&m.path)).unwrap_or_default();
+        (folders, m.id)
+    }));
     let view = state.with_session(|s| {
         if s.id != session_id {
             return Err(project_changed("session replaced during import"));
         }
-        if !media.is_empty() {
-            s.history.apply(Command::AddMedia(media))?;
+        if cancelled {
+            return Ok(s.view());
         }
-        Ok(s.view())
+        let file = Command::FileMedia { into, items };
+        let import = Command::Batch(vec![Command::AddMedia(media), file]);
+        match s.history.apply(import) {
+            Ok(()) | Err(EditError::NoChange) => Ok(s.view()),
+            Err(e) => Err(e.into()),
+        }
     })?;
     let failed = failures.len();
     tracing::info!(added, already_present, failed, cancelled, "import finished");
@@ -174,14 +198,19 @@ fn import_files(
     })
 }
 
-fn expand_folders(paths: Vec<PathBuf>, cancel: &AtomicBool) -> Reply<Vec<PathBuf>> {
+/// ไฟล์ทั้งหมด พร้อมชื่อโฟลเดอร์แต่ละชั้นนับจากโฟลเดอร์ที่เลือก
+fn expand_folders(paths: Vec<PathBuf>, cancel: &AtomicBool) -> Reply<Vec<(PathBuf, Vec<String>)>> {
     let folders = paths.iter().any(|p| p.is_dir());
     let mut files = Vec::new();
     for path in paths {
         if path.is_dir() {
-            files.extend(relink::files_in(&path, cancel));
+            let found = relink::files_in(&path, cancel).into_iter();
+            files.extend(found.map(|file| {
+                let folders = folder_names(&path, &file);
+                (file, folders)
+            }));
         } else {
-            files.push(path);
+            files.push((path, Vec::new()));
         }
     }
     if files.len() >= relink::MAX_FILES {
@@ -201,6 +230,18 @@ fn expand_folders(paths: Vec<PathBuf>, cancel: &AtomicBool) -> Reply<Vec<PathBuf
         ));
     }
     Ok(files)
+}
+
+fn folder_names(root: &Path, file: &Path) -> Vec<String> {
+    let text = |name: &OsStr| name.to_string_lossy().into_owned();
+    // ทั้งไดรฟ์ไม่มีชื่อ ใช้ตัวอักษรของไดรฟ์แทน
+    let top = root.file_name().map_or_else(
+        || root.to_string_lossy().trim_end_matches('\\').to_owned(),
+        text,
+    );
+    let inner = file.strip_prefix(root).ok().and_then(Path::parent);
+    let inner = inner.into_iter().flat_map(Path::iter).map(text);
+    std::iter::once(top).chain(inner).collect()
 }
 
 #[derive(Serialize, TS)]
@@ -283,9 +324,13 @@ fn count(n: usize) -> u32 {
 }
 
 #[tauri::command]
-pub async fn remove_media(state: State<'_, AppState>, ids: Vec<Uuid>) -> Reply<SessionView> {
+pub async fn remove_media(
+    state: State<'_, AppState>,
+    media: Vec<Uuid>,
+    folders: Vec<Uuid>,
+) -> Reply<SessionView> {
     state.with_session(|s| {
-        s.history.apply(Command::RemoveMedia(ids))?;
+        s.history.apply(Command::RemoveItems { media, folders })?;
         Ok(s.view())
     })
 }
@@ -350,4 +395,20 @@ pub async fn reveal_media(state: State<'_, AppState>, id: Uuid) -> Reply<()> {
         .spawn()
         .map_err(UserError::internal)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_follow_the_disk() {
+        let names = |root: &str, file: &str| folder_names(Path::new(root), Path::new(file));
+        assert_eq!(names(r"C:\งาน\ทริป", r"C:\งาน\ทริป\a.mp4"), ["ทริป"]);
+        assert_eq!(
+            names(r"C:\งาน\ทริป", r"C:\งาน\ทริป\วัน 1\เช้า\a.mp4"),
+            ["ทริป", "วัน 1", "เช้า"]
+        );
+        assert_eq!(names(r"D:\", r"D:\DCIM\a.mp4"), ["D:", "DCIM"]);
+    }
 }

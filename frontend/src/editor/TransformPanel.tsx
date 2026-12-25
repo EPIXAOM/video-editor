@@ -3,16 +3,15 @@ import type { ParamKind } from "../generated/ParamKind";
 import { PARAMS, PARAM_KINDS, animated, frameInClip, transformOf } from "../keyframes";
 import { actions } from "../stores/app";
 import { usePlayer } from "../stores/player";
+import { Fold } from "../components/Fold";
 import { InterpolationField, type ParamBinding, ParamRow } from "./ParamRow";
 
-const GROUPS: { title: string; kinds: ParamKind[] }[] = [
-  { title: "ตำแหน่งและขนาด", kinds: ["x", "y", "scale", "rotation"] },
-  { title: "ความทึบ", kinds: ["opacity"] },
-  { title: "ตัดขอบ", kinds: ["cropLeft", "cropTop", "cropRight", "cropBottom"] },
-];
+const MAIN: ParamKind[] = ["x", "y", "scale", "rotation", "opacity"];
+/** ใช้ไม่บ่อย พับไว้จนกว่าจะมีค่า */
+const CROP: ParamKind[] = ["cropLeft", "cropTop", "cropRight", "cropBottom"];
 
 /** ค่าของ Transform หนึ่งค่า แก้พร้อมกันทุกคลิปใน `ids` */
-function binding(kind: ParamKind, clip: Clip, ids: string[]): ParamBinding {
+export function transformBinding(kind: ParamKind, clip: Clip, ids: string[]): ParamBinding {
   const info = PARAMS[kind];
   return {
     key: kind,
@@ -44,6 +43,7 @@ export function TransformPanel({ clips }: { clips: Clip[] }) {
   const ids = clips.map((c) => c.id);
   const t = transformOf(clip);
   const changed = PARAM_KINDS.some((k) => animated(t[k]) || t[k].value !== PARAMS[k].initial);
+  const row = (kind: ParamKind) => <ParamRow key={kind} binding={transformBinding(kind, clip, ids)} clip={clip} at={at} />;
   return (
     <section aria-label="ค่าภาพ" className="mt-4 border-t border-line pt-3">
       <div className="flex items-center justify-between">
@@ -60,14 +60,13 @@ export function TransformPanel({ clips }: { clips: Clip[] }) {
       {!inside && (
         <p className="mt-2 text-xs text-muted">Playhead อยู่นอกคลิป ค่าที่แสดงและที่แก้คือค่าที่ขอบคลิป</p>
       )}
-      {GROUPS.map((group) => (
-        <div key={group.title} role="group" aria-label={group.title} className="mt-3">
-          <h4 className="mb-1 text-xs text-muted">{group.title}</h4>
-          {group.kinds.map((kind) => (
-            <ParamRow key={kind} binding={binding(kind, clip, ids)} clip={clip} at={at} />
-          ))}
-        </div>
-      ))}
+      {/* การตัดขอบคิดจากทั้งภาพ ไม่ใช่กรอบข้อความ จึงไม่มีประโยชน์กับข้อความ */}
+      <div role="group" aria-label="ตำแหน่งและขนาด" className="mt-2">{MAIN.map(row)}</div>
+      {!clip.text && (
+        <Fold id="crop" title="ตัดขอบ" open={CROP.some((k) => animated(t[k]) || t[k].value !== PARAMS[k].initial)}>
+          <div role="group" aria-label="ตัดขอบ">{CROP.map(row)}</div>
+        </Fold>
+      )}
       <InterpolationField
         clip={clip} at={at}
         params={PARAM_KINDS.map((param) => ({

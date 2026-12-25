@@ -39,7 +39,7 @@ test("import, save, open and export through the real Windows dialogs", async () 
     await page.locator("section li button").first().dblclick();
     await page.locator("[role=option]").first().waitFor();
     await page.keyboard.press("Control+E");
-    await page.waitForFunction(() => !document.querySelector("dialog button[type=submit]").disabled, null, { timeout: 30_000 });
+    await page.waitForFunction(() => document.querySelector("dialog button[type=submit]")?.disabled === false, null, { timeout: 30_000 });
     await page.getByRole("button", { name: "เลือกที่บันทึกแล้วส่งออก" }).click();
     // ไม่พิมพ์นามสกุล Windows ต้องเติม .mp4 ให้
     await answer(join(work, "วิดีโอ จริง"));

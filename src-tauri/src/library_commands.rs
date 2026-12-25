@@ -83,11 +83,13 @@ pub async fn rescan_bin(state: State<'_, AppState>, id: Uuid) -> Reply<()> {
 }
 
 /// เพิ่มไฟล์จาก Smart Bin เข้าโปรเจกต์ และวางบน Timeline ถ้า `place` เป็นจริง
+/// `folders` คือชื่อโฟลเดอร์แต่ละชั้นของไฟล์ลำดับเดียวกัน ไม่ระบุคือไม่จัดลงโฟลเดอร์
 /// `at` เป็น None คือต่อท้าย เลิกทำได้ในครั้งเดียว
 #[tauri::command]
 pub async fn use_bin_files(
     app: AppHandle,
     ids: Vec<Uuid>,
+    folders: Option<Vec<Vec<String>>>,
     place: bool,
     at: Option<Frame>,
     track: Option<Uuid>,
@@ -122,6 +124,13 @@ pub async fn use_bin_files(
             }
             let added = u32::try_from(fresh.len()).unwrap_or(u32::MAX);
             let mut commands = vec![Command::AddMedia(fresh)];
+            if let Some(folders) = folders {
+                let items = folders.into_iter().zip(use_ids.iter().copied());
+                commands.push(Command::FileMedia {
+                    into: None,
+                    items: items.collect(),
+                });
+            }
             if place {
                 let media = use_ids;
                 commands.push(Command::Timeline(TimelineCommand::Place {

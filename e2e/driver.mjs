@@ -66,8 +66,10 @@ export async function launch({ realDialogs = false } = {}) {
 }
 
 /** ส่งเหตุการณ์เดียวกับที่ Tauri ส่งเมื่อผู้ใช้วางไฟล์จาก Explorer */
-export const dropFiles = (page, paths) =>
-  page.evaluate(
+export const dropFiles = async (page, paths) => {
+  // โปรแกรมรับไฟล์เมื่อหน้าตัดต่อเปิดแล้วเท่านั้น
+  await page.locator("header button", { hasText: "ส่งออก" }).waitFor({ state: "attached" });
+  await page.evaluate(
     (paths) =>
       window.__TAURI_INTERNALS__.invoke("plugin:event|emit_to", {
         target: { kind: "Webview", label: "main" },
@@ -76,3 +78,29 @@ export const dropFiles = (page, paths) =>
       }),
     paths,
   );
+};
+
+/** เลือกคำสั่งจากปุ่มที่เปิดเมนูในแถบไฟล์ `from` คือ "เพิ่ม" หรือ "มุมมอง" */
+export async function fromMenu(page, from, item) {
+  await page.getByRole("button", { name: from === "เพิ่ม" ? "เพิ่มไฟล์หรือโฟลเดอร์" : /^มุมมอง/ }).click();
+  await page.locator("[role=menu]").getByRole(from === "เพิ่ม" ? "menuitem" : "menuitemcheckbox", { name: item }).click();
+}
+
+/** เปิดช่องค้นหาถ้ายังไม่เปิด */
+export async function searchBox(page) {
+  const box = page.getByLabel("ค้นหาชื่อไฟล์", { exact: true });
+  if ((await box.count()) === 0) await page.getByRole("button", { name: "ค้นหา", exact: true }).click();
+  return box;
+}
+
+/** แท็บของแผงรายละเอียด: ข้อความ ภาพ เอฟเฟกต์ เสียง */
+export const clipTab = (page, name) =>
+  page.getByRole("tablist", { name: "ค่าของคลิป" }).getByRole("tab", { name, exact: true }).click();
+
+/** เปิดหน้าตั้งค่าที่หมวดที่ต้องการ แล้วคืนหน้าต่างนั้น */
+export async function openPreferences(page, tab) {
+  await page.getByRole("button", { name: "ตั้งค่าโปรแกรม", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "ตั้งค่าโปรแกรม" });
+  await dialog.getByRole("tab", { name: tab, exact: true }).click();
+  return dialog;
+}

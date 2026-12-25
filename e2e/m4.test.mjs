@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { answerDialog, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, dropFiles, ffmpeg, fromMenu, launch, resetWork, searchBox, work } from "./driver.mjs";
 
 const trip = join(work, "ทริป 🌊");
 const moved = join(work, "ย้ายแล้ว", "ทริป 🌊");
@@ -49,9 +49,15 @@ test("a folder is imported with its subfolders and without other files", async (
   answerDialog(trip);
   await page.keyboard.press("Control+Shift+I");
   await status("เพิ่ม 3 ไฟล์");
-  await total(3);
+  await total(1);
   await dropFiles(page, [trip]);
   await status("ข้าม 3 ไฟล์ที่มีอยู่แล้ว");
+  await total(1);
+  // ข้อถัดไปใช้ไฟล์แบบไม่มีโฟลเดอร์
+  await page.keyboard.press("Control+Z");
+  await page.getByText("ลากไฟล์มาวางที่นี่เพื่อเริ่ม").waitFor();
+  await dropFiles(page, [join(trip, "คลื่น.WAV"), join(trip, "วันที่ 1", "ทะเล.mp4"), join(trip, "วันที่ 2", "ภูเขา.mp4")]);
+  await total(3);
 });
 
 test("changing the frame rate keeps the time and can be undone", async () => {
@@ -125,6 +131,7 @@ test("after moving a folder, pointing at one file finds the others", async () =>
   await details().getByRole("button", { name: "ค้นหาไฟล์ที่ย้ายไป" }).click();
   await status("จับคู่ไฟล์อื่นให้อีก 2 ไฟล์");
   await list().getByText("ที่ตำแหน่งเดิม").waitFor({ state: "detached" });
+  await details().getByText("ข้อมูลเพิ่มเติม").click();
   await details().getByText("ย้ายแล้ว").waitFor();
   await page.keyboard.press("Home");
   await page.waitForFunction(() => document.querySelector("canvas").dataset.frame === "0");
@@ -139,11 +146,13 @@ test("5,000 files import and scroll without freezing", async () => {
   const started = performance.now();
   answerDialog(many);
   await page.keyboard.press("Control+Shift+I");
-  await page.waitForFunction((n) => document.querySelector("li[aria-setsize]")?.ariaSetSize === String(n), COUNT + 3, { timeout: 180_000 });
+  await button("โฟลเดอร์ many").waitFor({ timeout: 180_000 });
+  await button("โฟลเดอร์ many").dblclick();
+  await total(COUNT);
   console.log(`import: ${((performance.now() - started) / 1000).toFixed(1)} s`);
   assert.ok((await list().locator("li").count()) < 120, "only nearby items are drawn");
   for (const layout of ["แบบภาพ", "แบบรายการ"]) {
-    await button(layout).click();
+    await fromMenu(page, "มุมมอง", layout);
     const gaps = await page.evaluate(async () => {
       const box = document.querySelector("section[aria-label='ไฟล์ในโปรเจกต์'] ul").parentElement;
       const gaps = [];
@@ -171,6 +180,6 @@ test("5,000 files import and scroll without freezing", async () => {
     return performance.now() - begin;
   });
   console.log(`redo of the import: ${edit.toFixed(0)} ms`);
-  await page.getByLabel("ค้นหาชื่อไฟล์").fill("4321");
+  await (await searchBox(page)).fill("4321");
   await total(1);
 });

@@ -29,6 +29,7 @@ impl PcmStream {
     pub(crate) fn open(
         tools: &FfmpegTools,
         media: &MediaRef,
+        sound: u32,
         source: Ticks,
         sample_rate: u32,
         speed: u32,
@@ -41,17 +42,19 @@ impl PcmStream {
         let seek = (start - PREROLL_SECONDS).max(0.0);
         let skip = start - seek;
         // ค่าปกติของ FFmpeg ลดเสียง mono ลง 3 dB เมื่อแปลงเป็น stereo
-        let mono = media.info.audio.as_ref().is_some_and(|a| a.channels == 1);
+        let track = media.info.sounds().nth(sound as usize);
+        let mono = track.is_some_and(|a| a.channels == 1);
         let upmix = if mono { "pan=stereo|c0=c0|c1=c0," } else { "" };
         let mut cmd = process::command(&tools.ffmpeg, ["-v", "error", "-nostdin", "-ss"]);
         cmd.arg(format!("{seek:.6}")).arg("-i").arg(path);
         // first_pts=0 เติมความเงียบเมื่อเสียงในไฟล์เริ่มช้ากว่าภาพ
-        cmd.args(["-map", "0:a:0", "-af"]).arg(format!(
-            "atrim=start={skip:.6},asetpts=PTS-{skip:.6}/TB,\
+        cmd.args(["-map", &format!("0:a:{sound}"), "-af"])
+            .arg(format!(
+                "atrim=start={skip:.6},asetpts=PTS-{skip:.6}/TB,\
              {}aresample={sample_rate}:async=1:first_pts=0,\
              {upmix}aformat=sample_fmts=flt:channel_layouts=stereo",
-            tempo(speed)
-        ));
+                tempo(speed)
+            ));
         cmd.args(["-f", "f32le", "pipe:1"]);
         Ok(Self {
             pipe: Pipe::open(cmd)?,
@@ -275,7 +278,14 @@ fn select<'a>(
     let skipped = start - rate.samples(clip.start, source.sample_rate);
     let skipped = Ticks(skipped * Ticks::PER_SECOND / i64::from(source.sample_rate));
     let at = Ticks((clip.source_in.0 + at_speed(skipped, clip.speed).0).max(0));
-    let stream = PcmStream::open(&source.tools, media, at, source.sample_rate, clip.speed)?;
+    let stream = PcmStream::open(
+        &source.tools,
+        media,
+        clip.sound,
+        at,
+        source.sample_rate,
+        clip.speed,
+    )?;
     open.push(Playing {
         clip: clip.clone(),
         stream,

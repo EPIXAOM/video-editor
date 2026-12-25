@@ -5,13 +5,13 @@ import type { FilterSpec } from "../generated/FilterSpec";
 import type { ParamSpec } from "../generated/ParamSpec";
 import type { TimelineCommand } from "../generated/TimelineCommand";
 import { KeyButton, ParamRow, digitsOf } from "../editor/ParamRow";
-import { actions, useApp } from "../stores/app";
+import { useEdit } from "../editor/edit";
+import { useApp } from "../stores/app";
 import { allClips } from "../timeline/geometry";
 import { ClipSoundPanel } from "./ClipSoundPanel";
 import { ResponseGraph } from "./ResponseGraph";
-import { type Bus, audio, useAudio, useBus } from "./store";
+import { audio, useAudio, useBus } from "./store";
 
-const edit = (command: TimelineCommand) => void actions.editTimeline(command);
 /** ค่าของ Filter ไม่มี Keyframe จึงไม่ขึ้นกับเวลา */
 const ALWAYS = { start: 0, duration: 1 };
 
@@ -28,45 +28,74 @@ export function FilterPanel() {
     <aside aria-label="Filter เสียง" className="h-full overflow-auto bg-panel p-3 text-sm">
       <div className="flex items-center justify-between gap-2">
         <h2 className="min-w-0 truncate font-semibold">Filter ของ {bus.name}</h2>
-        <select
-          aria-label="เพิ่ม Filter" value="" title="เพิ่ม Filter ไว้ท้ายรายการ" disabled={bus.locked}
-          className="h-7 min-w-0 shrink-0 rounded-md bg-raised px-2 text-xs disabled:opacity-40"
-          onChange={(e) => {
-            if (e.target.value) edit({ type: "addFilter", track: bus.id, kind: e.target.value as FilterKind });
-          }}
-        >
-          <option value="">+ เพิ่ม Filter</option>
-          {catalog.filters.map((f) => <option key={f.kind} value={f.kind} title={f.description}>{f.label}</option>)}
-        </select>
+        <AddFilter track={bus.id} disabled={bus.locked} />
       </div>
       {bus.locked && <p role="note" className="mt-2 text-xs text-accent">track นี้ล็อกอยู่ ปลดล็อกที่รูปกุญแจใน Timeline ก่อนปรับเสียง</p>}
       <fieldset disabled={bus.locked} className="min-w-0 disabled:opacity-60">
-        <ChainPresets bus={bus} />
-        {bus.filters.length === 0 ? (
-          <p className="mt-3 text-xs text-muted">ยังไม่มี Filter เลือกชุดสำเร็จรูปด้านบน หรือเพิ่มทีละตัวจากปุ่ม “เพิ่ม Filter”</p>
-        ) : (
-          <>
-            <p className="mt-3 text-xs text-muted">ทำงานจากบนลงล่าง สลับลำดับแล้วเสียงเปลี่ยนได้</p>
-            <ol className="mt-2 grid grid-cols-1 gap-2">
-              {bus.filters.map((filter, index) => {
-                const spec = catalog.filters.find((f) => f.kind === filter.kind);
-                return spec && (
-                  <FilterCard
-                    key={filter.id} track={bus.id} filter={filter} spec={spec} index={index} count={bus.filters.length}
-                    sampleRate={project.settings.sampleRate}
-                  />
-                );
-              })}
-            </ol>
-          </>
-        )}
+        <FilterChain track={bus.id} filters={bus.filters} sampleRate={project.settings.sampleRate} savable />
       </fieldset>
       {sounds.length > 0 && <ClipSoundPanel clips={sounds} project={project} />}
     </aside>
   );
 }
 
-function ChainPresets({ bus }: { bus: Bus }) {
+function AddFilter({ track, disabled }: { track: string | null; disabled: boolean }) {
+  const catalog = useAudio((s) => s.catalog);
+  const edit = useEdit();
+  return (
+      <select
+        aria-label="เพิ่ม Filter" value="" title="เพิ่ม Filter ไว้ท้ายรายการ" disabled={disabled}
+        className="h-7 min-w-0 shrink-0 rounded-md bg-raised px-2 text-xs disabled:opacity-40"
+        onChange={(e) => {
+          if (e.target.value) void edit({ type: "addFilter", track, kind: e.target.value as FilterKind });
+        }}
+      >
+        <option value="">+ เพิ่ม Filter</option>
+        {catalog?.filters.map((f) => <option key={f.kind} value={f.kind} title={f.description}>{f.label}</option>)}
+      </select>
+  );
+}
+
+/** Preset และรายการ Filter ใช้ทั้งกับ track, Master และ Filter ที่ตั้งไว้ล่วงหน้าของเสียงพากย์ */
+export function FilterChain({ track, filters, sampleRate, savable = false }: {
+  track: string | null; filters: AudioFilter[]; sampleRate: number;
+  /** จัดการ Preset ของฉันจากตรงนี้ได้ */
+  savable?: boolean;
+}) {
+  const catalog = useAudio((s) => s.catalog);
+  useEffect(() => {
+    if (!useAudio.getState().catalog) void audio.load();
+  }, []);
+  if (!catalog) return null;
+  return (
+    <>
+      <ChainPresets track={track} filters={filters} savable={savable} />
+      {!savable && <div className="mt-3 flex justify-end"><AddFilter track={track} disabled={false} /></div>}
+      {filters.length === 0 ? (
+        <p className="mt-3 text-xs text-muted">ยังไม่มี Filter เลือกชุดสำเร็จรูปด้านบน หรือเพิ่มทีละตัวจาก “เพิ่ม Filter”</p>
+      ) : (
+        <>
+          <p className="mt-3 text-xs text-muted">ทำงานจากบนลงล่าง สลับลำดับแล้วเสียงเปลี่ยนได้</p>
+          <ol className="mt-2 grid grid-cols-1 gap-2">
+            {filters.map((filter, index) => {
+              const spec = catalog.filters.find((f) => f.kind === filter.kind);
+              return spec && (
+                <FilterCard
+                  key={filter.id} track={track} filter={filter} spec={spec} index={index} count={filters.length}
+                  sampleRate={sampleRate}
+                />
+              );
+            })}
+          </ol>
+        </>
+      )}
+    </>
+  );
+}
+
+function ChainPresets({ track, filters, savable }: { track: string | null; filters: AudioFilter[]; savable: boolean }) {
+  const edit = useEdit();
+  const apply = (chosen: AudioFilter[]) => void edit({ type: "applyFilters", track, filters: chosen, replace });
   const catalog = useAudio((s) => s.catalog);
   const mine = useAudio((s) => s.presets) ?? [];
   const replace = useAudio((s) => s.replace);
@@ -82,21 +111,21 @@ function ChainPresets({ bus }: { bus: Bus }) {
       </div>
       <div className="mt-1 grid grid-cols-2 gap-1">
         {catalog?.presets.map((p) => (
-          <button key={p.label} type="button" title={p.description} className={row} onClick={() => void audio.apply(bus.id, p.filters)}>{p.label}</button>
+          <button key={p.label} type="button" title={p.description} className={row} onClick={() => apply(p.filters)}>{p.label}</button>
         ))}
       </div>
       {mine.length > 0 && <h3 className="mt-2 text-xs text-muted">Preset ของฉัน</h3>}
       <ul className="mt-1 grid gap-1">
         {mine.map((p) => (
           <li key={p.id} className="flex items-center gap-1">
-            <button type="button" title={`ใช้ “${p.name}” (${p.filters.length} Filter)`} className={row} onClick={() => void audio.apply(bus.id, p.filters)}>{p.name}</button>
-            <KeyButton label={`เปลี่ยนชื่อ Preset ${p.name}`} disabled={false} onClick={() => audio.askRename(p)}>✎</KeyButton>
-            <KeyButton label={`ลบ Preset ${p.name}`} disabled={false} onClick={() => audio.askDelete(p)}>✕</KeyButton>
+            <button type="button" title={`ใช้ “${p.name}” (${p.filters.length} Filter)`} className={row} onClick={() => apply(p.filters)}>{p.name}</button>
+            {savable && <KeyButton label={`เปลี่ยนชื่อ Preset ${p.name}`} disabled={false} onClick={() => audio.askRename(p)}>✎</KeyButton>}
+            {savable && <KeyButton label={`ลบ Preset ${p.name}`} disabled={false} onClick={() => audio.askDelete(p)}>✕</KeyButton>}
           </li>
         ))}
       </ul>
-      {bus.filters.length > 0 && (
-        <button type="button" className="mt-1 h-7 w-full rounded-md bg-raised text-xs hover:text-accent" onClick={() => audio.askSave(bus.id)}>
+      {savable && filters.length > 0 && (
+        <button type="button" className="mt-1 h-7 w-full rounded-md bg-raised text-xs hover:text-accent" onClick={() => audio.askSave(track)}>
           บันทึกเป็น Preset
         </button>
       )}
@@ -110,6 +139,8 @@ const GRAPHS: FilterKind[] = ["equalizer", "highPass", "lowPass"];
 function FilterCard({ track, filter, spec, index, count, sampleRate }: {
   track: string | null; filter: AudioFilter; spec: FilterSpec; index: number; count: number; sampleRate: number;
 }) {
+  const send = useEdit();
+  const edit = (command: TimelineCommand) => void send(command);
   const [open, setOpen] = useState(true);
   const target = { track, filter: filter.id };
   const name = spec.label;

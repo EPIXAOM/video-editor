@@ -70,18 +70,23 @@ export function timelineEnd(): number {
 }
 
 export const player = {
-  play: () => {
+  /** คืน token ของการเล่นครั้งนี้ null ถ้าไม่มีอะไรให้เล่น */
+  play: (): number | null => {
     const end = timelineEnd();
-    if (end === 0) return;
+    if (end === 0) return null;
     const from = get().frame >= end ? 0 : get().frame;
     set({ frame: from, playing: true });
     clearPeaks();
     api.playerPlay(from, ++token, get().audioDelayMs, get().speed).catch(report);
+    return token;
   },
   pause: () => {
     api.playerPause().catch(report);
   },
-  toggle: () => (get().playing ? player.pause() : player.play()),
+  toggle: () => {
+    if (get().playing) player.pause();
+    else player.play();
+  },
   /** ถ้ากำลังเล่น เล่นต่อจากตำแหน่งเดิมด้วยความเร็วใหม่ */
   setSpeed: (speed: number) => {
     set({ speed });

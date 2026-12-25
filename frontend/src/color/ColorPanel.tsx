@@ -5,7 +5,7 @@ import { InterpolationField } from "../editor/ParamRow";
 import type { EffectSpec } from "../generated/EffectSpec";
 import type { ParamSpec } from "../generated/ParamSpec";
 import { frameInClip } from "../keyframes";
-import { fileName } from "../services/format";
+import { clipName } from "../timeline/geometry";
 import { actions, useApp } from "../stores/app";
 import { type ColorTab, type Compare, color, useColor } from "../stores/color";
 import { player, usePlayer } from "../stores/player";
@@ -87,10 +87,9 @@ export function ColorPanel() {
     clip, node, effect: other ? other.id : FIRST_GRADE, at: frameInClip(clip, frame), specs: specMap(spec, catalog.intensity),
   };
   const ids = project.tracks.filter((t) => t.kind === "visual").flatMap((t) => t.clips).filter((c) => chosen.has(c.id)).map((c) => c.id);
-  const media = project.media.find((m) => m.id === clip.mediaId);
   return (
     <aside aria-label="ปรับสี" className="flex h-full flex-col bg-panel text-sm">
-      <Header target={target} name={media ? fileName(media.path) : ""} count={grades.length} others={ids.filter((id) => id !== clip.id)} away={target.at !== frame} />
+      <Header target={target} name={clipName(project, clip)} count={grades.length} others={ids.filter((id) => id !== clip.id)} away={target.at !== frame} />
       <div role="tablist" aria-label="เครื่องมือสี" className="flex flex-wrap border-b border-line">
         {TABS.map((t) => (
           <button

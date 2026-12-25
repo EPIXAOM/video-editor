@@ -2,6 +2,7 @@
 
 use crate::timeline::Frame;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
@@ -177,6 +178,48 @@ impl Param {
             .map_or(Interpolation::Linear, |p| self.keyframes[p].interpolation)
     }
 
+    /// คูณค่าทุกค่าแล้วจำกัดให้อยู่ใน `range`
+    pub(crate) fn scale(&mut self, by: f64, range: &std::ops::RangeInclusive<f64>) {
+        self.map(range, |v| v * by);
+    }
+
+    /// บวกค่าทุกค่าแล้วจำกัดให้อยู่ใน `range`
+    pub(crate) fn offset(&mut self, by: f64, range: &std::ops::RangeInclusive<f64>) {
+        self.map(range, |v| v + by);
+    }
+
+    fn map(&mut self, range: &std::ops::RangeInclusive<f64>, change: impl Fn(f64) -> f64) {
+        let changed = |v: f64| change(v).clamp(*range.start(), *range.end());
+        self.value = changed(self.value);
+        for key in &mut self.keyframes {
+            key.value = changed(key.value);
+        }
+    }
+
+    /// เลื่อน Keyframe ที่อยู่ใน `frames` ตัวอื่นที่อยู่ตรงปลายทางถูกแทน
+    pub(crate) fn move_keys(&mut self, frames: &BTreeSet<Frame>, by: Frame) {
+        let keys = std::mem::take(&mut self.keyframes);
+        let (mut moved, mut kept): (Vec<_>, Vec<_>) =
+            keys.into_iter().partition(|k| frames.contains(&k.frame));
+        moved.iter_mut().for_each(|k| k.frame += by);
+        kept.retain(|k| !moved.iter().any(|m| m.frame == k.frame));
+        kept.append(&mut moved);
+        kept.sort_by_key(|k| k.frame);
+        self.keyframes = kept;
+    }
+
+    /// ลบ Keyframe ที่อยู่ใน `frames` ถ้าไม่เหลือเลยค่าคงที่เท่ากับตัวแรกที่ลบ
+    pub(crate) fn remove_keys(&mut self, frames: &BTreeSet<Frame>) {
+        let first = self.keyframes.iter().find(|k| frames.contains(&k.frame));
+        let Some(value) = first.map(|k| k.value) else {
+            return;
+        };
+        self.keyframes.retain(|k| !frames.contains(&k.frame));
+        if self.keyframes.is_empty() {
+            self.value = value;
+        }
+    }
+
     /// เลื่อน Keyframe ทุกตัวไปก่อน `by` เฟรม
     pub fn shift(&mut self, by: Frame) {
         for key in &mut self.keyframes {
@@ -203,7 +246,7 @@ impl Param {
 }
 
 /// ค่าที่ปรับได้ ชื่อเดียวกับฟิลด์ใน [`Transform`]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub enum ParamKind {

@@ -7,11 +7,11 @@ export const PEAKS_PER_SECOND = 100;
 
 const cache = new Map<string, Promise<Uint8Array>>();
 
-function load(media: MediaRef): Promise<Uint8Array> {
-  const key = media.fingerprint;
+function load(media: MediaRef, sound: number): Promise<Uint8Array> {
+  const key = `${media.fingerprint}-${sound}`;
   let peaks = cache.get(key);
   if (!peaks) {
-    peaks = api.waveform(media.id).then((bytes) => new Uint8Array(bytes));
+    peaks = api.waveform(media.id, sound).then((bytes) => new Uint8Array(bytes));
     cache.set(key, peaks);
     // ให้ลองใหม่ได้เมื่อไฟล์กลับมา
     peaks.catch(() => cache.delete(key));
@@ -22,15 +22,15 @@ function load(media: MediaRef): Promise<Uint8Array> {
 export const clearWaveforms = () => cache.clear();
 
 /** null ระหว่างรอ หรือเมื่ออ่านเสียงไม่ได้ */
-export function useWaveform(media: MediaRef): Uint8Array | null {
+export function useWaveform(media: MediaRef, sound: number): Uint8Array | null {
   const [peaks, setPeaks] = useState<Uint8Array | null>(null);
   useEffect(() => {
     let active = true;
-    load(media).then((p) => active && setPeaks(p), () => {});
+    load(media, sound).then((p) => active && setPeaks(p), () => {});
     return () => {
       active = false;
     };
-  }, [media]);
+  }, [media, sound]);
   return peaks;
 }
 

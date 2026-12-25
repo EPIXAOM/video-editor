@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { join } from "node:path";
 import { before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { answerDialog, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, dropFiles, ffmpeg, fromMenu, launch, resetWork, searchBox, work } from "./driver.mjs";
 
 const media = join(work, "สื่อ ของฉัน");
 const clip = join(media, "คลิป 2 🎬 & 'x'.mp4");
@@ -53,22 +53,22 @@ test("create a project and import files with Thai and emoji names", async () => 
 });
 
 test("search, sort, list view and details", async () => {
-  await page.getByLabel("ค้นหาชื่อไฟล์").fill("คลิป");
-  await page.getByLabel("เรียงตาม").selectOption("name");
+  await (await searchBox(page)).fill("คลิป");
+  await fromMenu(page, "มุมมอง", "ชื่อ");
   assert.deepEqual(await names(), ["คลิป 2 🎬 & 'x'.mp4", "คลิป 10.mp4"]);
-  await page.getByLabel("ค้นหาชื่อไฟล์").fill("");
-  await button("แบบรายการ").click();
+  await (await searchBox(page)).fill("");
+  await fromMenu(page, "มุมมอง", "แบบรายการ");
   assert.equal(await items().count(), 4);
   await items().filter({ hasText: "คลิป 2" }).locator("button").click();
   const details = page.getByLabel("รายละเอียด", { exact: true });
   await details.getByText("640×360").waitFor();
   await details.getByText("0:02").waitFor();
-  await button("แบบภาพ").click();
+  await fromMenu(page, "มุมมอง", "แบบภาพ");
 });
 
 test("one bad file is explained and the others still import", async () => {
   answerDialog(broken, clip, join(media, "ไม่มี.mp4"));
-  await button("นำเข้าไฟล์").click();
+  await fromMenu(page, "เพิ่ม", "นำเข้าไฟล์");
   const report = page.getByRole("dialog");
   await report.getByText("นำเข้าไม่ได้ 2 ไฟล์").waitFor();
   await report.getByText("ไฟล์อาจเสียหาย").waitFor();
@@ -112,7 +112,7 @@ test("save, go home and reopen from the recent list", async () => {
   await page.keyboard.press("Control+S");
   await page.getByText("บันทึกแล้ว").waitFor();
   const saved = JSON.parse(readFileSync(project, "utf8"));
-  assert.equal(saved.schemaVersion, 7);
+  assert.equal(saved.schemaVersion, 11);
   assert.equal(saved.project.media.length, 4);
   await button("หน้าแรก").click();
   await page.getByRole("button", { name: /งานของฉัน/ }).click();

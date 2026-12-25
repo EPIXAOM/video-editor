@@ -46,9 +46,10 @@ fn parse(json: &[u8]) -> Result<MediaInfo> {
                 pixel_format: text(&s["pix_fmt"]),
             }
         });
-    let audio = streams
+    // ลำดับเดียวกับ `0:a:N` ของ FFmpeg
+    let mut sounds = streams
         .iter()
-        .find(|s| s["codec_type"] == "audio")
+        .filter(|s| s["codec_type"] == "audio")
         .map(|s| AudioInfo {
             codec: text(&s["codec_name"]),
             sample_rate: s["sample_rate"]
@@ -56,7 +57,10 @@ fn parse(json: &[u8]) -> Result<MediaInfo> {
                 .and_then(|t| t.parse().ok())
                 .unwrap_or(0),
             channels: number(&s["channels"]),
+            title: track_title(&s["tags"]),
         });
+    let audio = sounds.next();
+    let more_audio = Some(sounds.collect());
     if video.is_none() && audio.is_none() {
         return Err(MediaError::BadProbe("no audio or video stream".into()));
     }
@@ -79,7 +83,23 @@ fn parse(json: &[u8]) -> Result<MediaInfo> {
         duration,
         video,
         audio,
+        more_audio,
     })
+}
+
+/// MP4 เก็บชื่อแทร็กไว้ใน `handler_name` ซึ่งส่วนใหญ่เป็นชื่อกลาง ๆ ที่ไม่บอกอะไร
+fn track_title(tags: &Value) -> Option<String> {
+    const MAX: usize = 60;
+    let known = |key: &str| {
+        let tag = tags.as_object()?.iter();
+        let mut tag = tag.filter(|(k, _)| k.eq_ignore_ascii_case(key));
+        let text = tag.next()?.1.as_str()?.trim();
+        let generic = text.is_empty()
+            || text.to_ascii_lowercase().contains("handler")
+            || text.starts_with("Core Media");
+        (!generic).then(|| text.chars().take(MAX).collect())
+    };
+    known("title").or_else(|| known("handler_name"))
 }
 
 /// มือถือถ่ายแนวตั้งโดยเก็บภาพแนวนอนแล้วบอกให้หมุน จึงต้องสลับด้าน
@@ -129,6 +149,22 @@ mod tests {
         assert_eq!(info.audio.unwrap().sample_rate, 44100);
         assert_eq!(info.kind, MediaKind::Audio);
         assert_eq!(info.duration, Some(Ticks(Ticks::PER_SECOND * 7 / 2)));
+    }
+
+    #[test]
+    fn every_sound_of_a_recording_is_listed_with_its_name() {
+        let json = br#"{"streams":[
+            {"codec_type":"video","codec_name":"h264"},
+            {"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2,"tags":{"handler_name":"SoundHandler"}},
+            {"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":1,"tags":{"title":"Mic"}},
+            {"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2,"tags":{"handler_name":"Game"}}],
+            "format":{"format_name":"mov","duration":"3.5"}}"#;
+        let info = parse(json).unwrap();
+        let sounds: Vec<_> = info
+            .sounds()
+            .map(|s| (s.channels, s.title.as_deref()))
+            .collect();
+        assert_eq!(sounds, [(2, None), (1, Some("Mic")), (2, Some("Game"))]);
     }
 
     #[test]

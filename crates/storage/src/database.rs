@@ -5,6 +5,8 @@ use uuid::Uuid;
 use ve_core::media::MediaRef;
 
 const MAX_RECENT: u32 = 12;
+const MAX_KNOWN: usize = 500;
+const KNOWN: &str = "knownProjects";
 
 /// ข้อมูลระดับโปรแกรม ไม่เกี่ยวกับ Project ใด Project หนึ่ง
 pub struct Database(pub(crate) Connection);
@@ -80,6 +82,30 @@ impl Database {
                  COMMIT;",
             )?;
         }
+        if version < 6 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE text_preset (id TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL);
+                 PRAGMA user_version = 6;
+                 COMMIT;",
+            )?;
+        }
+        if version < 7 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE export_preset (id TEXT PRIMARY KEY, name TEXT NOT NULL, options TEXT NOT NULL);
+                 PRAGMA user_version = 7;
+                 COMMIT;",
+            )?;
+        }
+        if version < 8 {
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE effect_preset ADD COLUMN motion TEXT;
+                 PRAGMA user_version = 8;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self(db))
     }
 
@@ -138,7 +164,9 @@ impl Database {
         for row in rows {
             let (key, modified_ms, media) = row?;
             // ข้อมูลจากเวอร์ชันอื่นที่อ่านไม่ได้ จะถูกอ่านจากไฟล์จริงใหม่
-            if let Ok(media) = serde_json::from_str(&media) {
+            // รวมถึงข้อมูลที่ยังไม่รู้จำนวนแทร็กเสียง
+            let media = serde_json::from_str::<MediaRef>(&media).ok();
+            if let Some(media) = media.filter(|m| !m.info.sounds_unknown()) {
                 files.push(BinFile {
                     key,
                     modified_ms,
@@ -186,7 +214,33 @@ impl Database {
              (SELECT path FROM recent ORDER BY opened_at DESC LIMIT ?1)",
             [MAX_RECENT],
         )?;
-        Ok(())
+        self.remember_project(path)
+    }
+
+    /// จำไว้นานกว่ารายการล่าสุด ใช้หาว่าไฟล์ที่โปรแกรมสร้างเป็นของโปรเจกต์ไหน
+    fn remember_project(&self, path: &Path) -> Result<()> {
+        let path = path.to_string_lossy().into_owned();
+        let mut all = self.remembered()?;
+        all.retain(|p| p.to_lowercase() != path.to_lowercase());
+        all.insert(0, path);
+        all.truncate(MAX_KNOWN);
+        let text = serde_json::Value::from(all).to_string();
+        self.set_setting(KNOWN, &text)
+    }
+
+    fn remembered(&self) -> Result<Vec<String>> {
+        let saved = self.setting(KNOWN)?;
+        let parsed = saved.and_then(|text| serde_json::from_str(&text).ok());
+        Ok(parsed.unwrap_or_default())
+    }
+
+    /// ทุกโปรเจกต์ที่เคยเปิดหรือบันทึก รวมที่ย้ายหรือลบไปแล้ว
+    pub fn known_projects(&self) -> Result<Vec<PathBuf>> {
+        let known = self.remembered()?.into_iter().map(PathBuf::from);
+        // รายการล่าสุดของรุ่นก่อนหน้ายังไม่ได้จำไว้ที่นี่
+        Ok(known
+            .chain(self.recent()?.into_iter().map(|r| r.path))
+            .collect())
     }
 
     pub fn remove_recent(&self, path: &Path) -> Result<()> {

@@ -1,5 +1,6 @@
-// เล่น Timeline วนนาน ๆ แล้วดูว่าหน่วยความจำเพิ่มขึ้นหรือไม่: node e2e/soak.mjs [นาที] [color|audio]
+// เล่น Timeline วนนาน ๆ แล้วดูว่าหน่วยความจำเพิ่มขึ้นหรือไม่: node e2e/soak.mjs [นาที] [color|audio|text]
 // color: ปรับสีทุกคลิปและเปิดแบ่งจอก่อน/หลัง ซึ่งวาดทุกเฟรมสองครั้ง
+// text: ข้อความสามชั้นที่เคลื่อนไหวตลอด รวมแบบพิมพ์ทีละตัวซึ่งวาดใหม่แทบทุกเฟรม
 // audio: เปิด Filter ครบ 12 ตัวทั้งที่ track และ Master แล้วเล่นในหน้า Audio ที่มาตรวัดขยับตลอด
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -39,6 +40,20 @@ if (process.argv[3] === "color") {
   await clips.nth(1).click({ position: { x: 60, y: 40 }, modifiers: ["Control"] });
   await page.getByRole("button", { name: "ใช้สีนี้กับอีก 1 คลิป", exact: true }).click();
   await page.getByRole("radio", { name: "แบ่งจอ", exact: true }).click();
+  await page.evaluate(() => document.activeElement?.blur());
+}
+
+if (process.argv[3] === "text") {
+  await page.getByRole("tab", { name: "ข้อความ", exact: true }).click();
+  for (const name of ["พิมพ์ดีด", "ตัวเส้นขอบ", "ชื่อผู้พูด"]) {
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("Home");
+    const before = await page.locator("[role=option][data-start]").count();
+    await page.getByRole("button", { name: `วางข้อความแบบ ${name}`, exact: true }).click();
+    await page.waitForFunction((n) => document.querySelectorAll("[role=option][data-start]").length === n + 1, before);
+    await page.getByLabel("ความยาว Animation ตอนเข้า (s)", { exact: true }).fill("4");
+    await page.getByLabel("ความยาว Animation ตอนเข้า (s)", { exact: true }).press("Enter");
+  }
   await page.evaluate(() => document.activeElement?.blur());
 }
 

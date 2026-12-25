@@ -16,6 +16,7 @@ ve-media.workspace = true
 ve-playback.workspace = true
 ve-render.workspace = true
 ve-storage.workspace = true
+ve-text.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13.1", features = [] }

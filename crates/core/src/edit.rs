@@ -3,16 +3,21 @@
 use crate::audio::{self, Filter, FilterId, FilterKind, INPUT_RANGE, PAN_RANGE};
 use crate::color::{CurvePoint, curve_ok};
 use crate::effect::{self, Effect, EffectId, EffectKind};
+use crate::folder::{self, FolderId};
+use crate::marker::{self, MarkerId, MarkerPatch};
 use crate::media::{MediaId, MediaKind};
+use crate::motion::{self, KeyRef, Look, Motion, Placement};
+use crate::subtitle::{self, Cue};
+use crate::text::{Text, TextMotion, TextPatch};
 use crate::timeline::{
     Clip, ClipId, Frame, GAIN_RANGE, NORMAL_SPEED, Track, TrackId, TrackKind, at_normal,
     available_frames, full_volume, volume_range,
 };
 use crate::transform::{Interpolation, Param, ParamKind, Transform};
 use crate::transition::{Transition, TransitionKind, Transitions};
-use crate::{EditError, Project, Ticks, arrange};
+use crate::{EditError, Project, Ticks, arrange, sounds, voice};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use ts_rs::TS;
 use uuid::Uuid;
@@ -50,6 +55,14 @@ pub struct PasteItem {
     pub track: TrackId,
     #[ts(type = "string")]
     pub media: MediaId,
+    /// แทร็กเสียงในไฟล์ของคลิปเสียง
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub sound: u32,
+    /// มีเมื่อเป็นคลิปข้อความ `media` จะไม่ถูกใช้
+    #[serde(default)]
+    #[ts(as = "Option<Text>", optional)]
+    pub text: Option<Box<Text>>,
     #[ts(type = "number")]
     pub offset: Frame,
     #[ts(type = "number")]
@@ -85,6 +98,7 @@ pub struct PasteItem {
     rename_all_fields = "camelCase"
 )]
 pub enum TimelineCommand {
+    /// ไฟล์ที่มีเสียงหลายแทร็กได้เสียงครบเท่าที่มี track เสียงว่างรออยู่
     /// วางไฟล์ตามลำดับ เริ่มที่ `at` หรือต่อท้าย Timeline ถ้าไม่ระบุ
     Place {
         #[ts(type = "string[]")]
@@ -192,12 +206,42 @@ pub enum TimelineCommand {
         clips: Vec<ClipId>,
         kind: EffectKind,
     },
-    /// ใส่ Effect ชุดหนึ่ง เช่นจาก Preset ต่อท้าย หรือแทนของเดิมทั้งหมด แต่ละคลิปได้ id ใหม่
+    /// ใส่ Effect และการเคลื่อนไหวชุดหนึ่ง เช่นจาก Preset ต่อท้าย หรือแทนของเดิมทั้งหมด แต่ละคลิปได้ id ใหม่
     ApplyEffects {
         #[ts(type = "string[]")]
         clips: Vec<ClipId>,
         effects: Vec<Effect>,
         replace: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        motion: Option<Motion>,
+        #[serde(default)]
+        #[ts(as = "Option<Placement>", optional)]
+        placement: Placement,
+        /// เคลื่อนไหวรอบตำแหน่ง ขนาด มุม และความทึบที่คลิปมีอยู่ แทนการใช้ค่าตอนสร้าง
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        keep_place: bool,
+    },
+    /// เลื่อน Keyframe หลายตัวของคลิปพร้อมกัน ไม่ให้หลุดนอกคลิป ตัวอื่นที่อยู่ตรงปลายทางถูกแทน
+    MoveKeyframes {
+        #[ts(type = "string")]
+        clip: ClipId,
+        keys: Vec<KeyRef>,
+        #[ts(type = "number")]
+        by: Frame,
+    },
+    RemoveKeyframes {
+        #[ts(type = "string")]
+        clip: ClipId,
+        keys: Vec<KeyRef>,
+    },
+    /// วิธีเปลี่ยนค่าจาก Keyframe เหล่านี้ไปยังตัวถัดไป
+    EaseKeyframes {
+        #[ts(type = "string")]
+        clip: ClipId,
+        keys: Vec<KeyRef>,
+        interpolation: Interpolation,
     },
     RemoveEffect {
         #[ts(type = "string")]
@@ -385,6 +429,98 @@ pub enum TimelineCommand {
         #[ts(optional, as = "Option<bool>")]
         reset: bool,
     },
+    /// วางข้อความที่ `at` ยาวห้าวินาที บน track ภาพที่ว่างช่วงนั้นและไม่ถูกคลิปอื่นบัง
+    /// ถ้าไม่มีจะเพิ่ม track ใหม่ไว้บนสุด `x` และ `y` คือตำแหน่งห่างจากกึ่งกลางภาพ
+    AddText {
+        text: Box<Text>,
+        x: f64,
+        y: f64,
+        #[ts(type = "number")]
+        at: Frame,
+    },
+    /// วางคำบรรยายหลายบรรทัดด้วยรูปแบบเดียว ถ้าไม่ระบุ `track` ได้ track คำบรรยายใหม่
+    AddSubtitles {
+        #[serde(default)]
+        #[ts(optional, type = "string")]
+        track: Option<TrackId>,
+        /// รูปแบบ เนื้อหาในนี้ไม่ถูกใช้
+        text: Box<Text>,
+        x: f64,
+        y: f64,
+        cues: Vec<Cue>,
+    },
+    /// ให้ข้อความทุกคลิปใน track เดียวกันมีรูปแบบและตำแหน่งเหมือนคลิปนี้
+    ShareTextStyle {
+        #[ts(type = "string")]
+        clip: ClipId,
+    },
+    AddMarker {
+        marker: MarkerPatch,
+    },
+    SetMarker {
+        #[ts(type = "string")]
+        id: MarkerId,
+        marker: MarkerPatch,
+    },
+    RemoveMarkers {
+        #[ts(type = "string[]")]
+        ids: Vec<MarkerId>,
+    },
+    AddFolder {
+        #[ts(type = "string | null")]
+        parent: Option<FolderId>,
+        name: String,
+    },
+    RenameFolder {
+        #[ts(type = "string")]
+        folder: FolderId,
+        name: String,
+    },
+    PinFolder {
+        #[ts(type = "string")]
+        folder: FolderId,
+        pinned: bool,
+    },
+    /// นำโฟลเดอร์ออกแต่เก็บของข้างในไว้
+    DissolveFolder {
+        #[ts(type = "string")]
+        folder: FolderId,
+    },
+    MoveToFolder {
+        #[ts(type = "string[]")]
+        media: Vec<MediaId>,
+        #[ts(type = "string[]")]
+        folders: Vec<FolderId>,
+        #[ts(type = "string | null")]
+        to: Option<FolderId>,
+    },
+    /// วางเสียงพากย์ที่ `at` โดย `source_in` คือจุดในไฟล์ที่ตรงกับ `at`
+    /// ถ้า track ที่เลือกไม่ว่างหรือไม่ระบุ ได้ track ใหม่
+    AddVoice {
+        #[ts(type = "string")]
+        media: MediaId,
+        #[serde(default)]
+        #[ts(optional, type = "string")]
+        track: Option<TrackId>,
+        filters: Vec<Filter>,
+        #[ts(type = "number")]
+        at: Frame,
+        source_in: Ticks,
+    },
+    /// แก้ค่าของคลิปข้อความใน `clips` คลิปอื่นในรายการถูกข้าม
+    SetText {
+        #[ts(type = "string[]")]
+        clips: Vec<ClipId>,
+        patch: Box<TextPatch>,
+    },
+    /// เปลี่ยนรูปแบบและตำแหน่งทั้งหมดตามแบบสำเร็จรูป เนื้อหาคงเดิม
+    ApplyTitle {
+        #[ts(type = "string[]")]
+        clips: Vec<ClipId>,
+        text: Box<Text>,
+        x: f64,
+        y: f64,
+    },
     Paste {
         items: Vec<PasteItem>,
         #[ts(type = "number")]
@@ -422,6 +558,22 @@ pub enum TimelineCommand {
         clips: Vec<ClipId>,
     },
     CloseGaps,
+    /// ให้คลิปมีแทร็กเสียงของไฟล์ตามที่เลือกพอดี แทร็กที่เพิ่มได้ track ว่าง ถ้าไม่มีจะเพิ่ม track เสียงใหม่
+    SetSounds {
+        #[ts(type = "string")]
+        clip: ClipId,
+        sounds: Vec<u32>,
+    },
+    /// แยกคลิปที่ระบุออกจากคลิปที่ลิงก์กัน เพื่อย้าย ตัด หรือลบแยกกันได้
+    Unlink {
+        #[ts(type = "string[]")]
+        clips: Vec<ClipId>,
+    },
+    /// รวมเสียงที่แยกไว้กลับเข้ากับคลิปภาพของไฟล์เดียวกัน และให้ตรงกับภาพอีกครั้ง
+    Link {
+        #[ts(type = "string[]")]
+        clips: Vec<ClipId>,
+    },
     /// track ภาพใหม่อยู่บนสุด track เสียงใหม่อยู่ล่างสุด
     AddTrack {
         kind: TrackKind,
@@ -473,9 +625,38 @@ pub(crate) fn apply(command: TimelineCommand, project: &mut Project) -> Result<(
             mode,
         } => {
             let at = at.unwrap_or_else(|| project.end());
-            let items = place_items(project, &media, track)?;
-            arrange::paste(project, &items, at, mode == Some(PlaceMode::Insert))
+            let insert = mode == Some(PlaceMode::Insert);
+            let items = place_items(project, &media, track, at, insert)?;
+            arrange::paste(project, &items, at, insert)
         }
+        TimelineCommand::AddSubtitles {
+            track,
+            text,
+            x,
+            y,
+            cues,
+        } => subtitle::add(project, track, &text, (x, y), cues),
+        TimelineCommand::ShareTextStyle { clip } => subtitle::share_style(project, clip),
+        TimelineCommand::AddMarker { marker } => marker::add(project, marker),
+        TimelineCommand::SetMarker { id, marker } => marker::set(project, id, marker),
+        TimelineCommand::RemoveMarkers { ids } => marker::remove(project, &ids),
+        TimelineCommand::AddFolder { parent, name } => folder::add(project, parent, &name),
+        TimelineCommand::RenameFolder { folder, name } => folder::rename(project, folder, &name),
+        TimelineCommand::PinFolder { folder, pinned } => folder::pin(project, folder, pinned),
+        TimelineCommand::DissolveFolder { folder } => folder::dissolve(project, folder),
+        TimelineCommand::MoveToFolder { media, folders, to } => {
+            folder::move_to(project, &media, &folders, to)
+        }
+        TimelineCommand::AddVoice {
+            media,
+            track,
+            filters,
+            at,
+            source_in,
+        } => voice::add(project, media, track, &filters, at, source_in),
+        TimelineCommand::SetSounds { clip, sounds } => sounds::set_sounds(project, clip, &sounds),
+        TimelineCommand::Unlink { clips } => sounds::unlink(project, &clips),
+        TimelineCommand::Link { clips } => sounds::link(project, &clips),
         TimelineCommand::MoveClips { clips, by } => arrange::move_clips(project, &clips, by),
         TimelineCommand::RippleDelete { clips } => arrange::ripple_delete(project, &clips),
         TimelineCommand::RippleTrim { clip, edge, to } => {
@@ -535,15 +716,39 @@ pub(crate) fn apply(command: TimelineCommand, project: &mut Project) -> Result<(
             clips,
             effects,
             replace,
+            motion,
+            placement,
+            keep_place,
         } => {
-            if !effects.iter().all(Effect::check) {
+            let look = Look {
+                effects: &effects,
+                motion: motion.as_ref(),
+                placement,
+                replace,
+                keep_place,
+            };
+            if !look.check() {
                 return Err(EditError::NoChange);
             }
-            change_visuals(project, &clips, |clip| {
-                if replace {
-                    clip.effects.clear();
-                }
-                clip.effects.extend(effects.iter().map(Effect::renewed));
+            let settings = project.settings.clone();
+            change_visuals(project, &clips, |clip| look.put(clip, &settings))
+        }
+        TimelineCommand::MoveKeyframes { clip, keys, by } => {
+            change_visual(project, clip, |c| motion::move_keys(c, &keys, by))
+        }
+        TimelineCommand::RemoveKeyframes { clip, keys } => {
+            change_visual(project, clip, |c| motion::remove_keys(c, &keys))
+        }
+        TimelineCommand::EaseKeyframes {
+            clip,
+            keys,
+            interpolation,
+        } => {
+            if !effect::valid_interpolation(interpolation) {
+                return Err(EditError::NoChange);
+            }
+            change_visual(project, clip, |c| {
+                motion::ease_keys(c, &keys, interpolation)
             })
         }
         TimelineCommand::ApplyGrade { clips, effects } => {
@@ -840,6 +1045,23 @@ pub(crate) fn apply(command: TimelineCommand, project: &mut Project) -> Result<(
             }
             Ok(())
         }
+        TimelineCommand::AddText { text, x, y, at } => add_text(project, text, (x, y), at),
+        TimelineCommand::SetText { clips, patch } => change_texts(project, &clips, |_, text| {
+            text.patch((*patch).clone());
+        }),
+        TimelineCommand::ApplyTitle { clips, text, x, y } => {
+            if !text.check() {
+                return Err(EditError::NoChange);
+            }
+            change_texts(project, &clips, |transform, own| {
+                let content = std::mem::take(&mut own.content);
+                *own = Text {
+                    content,
+                    ..(*text).clone()
+                };
+                place_at(transform, (x, y));
+            })
+        }
         TimelineCommand::Paste { items, at, insert } => {
             arrange::paste(project, &items, at.max(0), insert)
         }
@@ -929,11 +1151,104 @@ fn track_mut(tracks: &mut [Track], id: TrackId) -> Result<&mut Track, EditError>
     Ok(&mut tracks[index])
 }
 
-fn add_track(tracks: &mut Vec<Track>, kind: TrackKind) {
+pub(crate) fn place_at(transform: &mut Transform, (x, y): (f64, f64)) {
+    for (kind, value) in [(ParamKind::X, x), (ParamKind::Y, y)] {
+        let range = kind.range();
+        let value = if value.is_finite() { value } else { 0.0 };
+        *transform.param_mut(kind) = Param::new(value.clamp(*range.start(), *range.end()));
+    }
+}
+
+fn add_text(
+    project: &mut Project,
+    text: Box<Text>,
+    place: (f64, f64),
+    at: Frame,
+) -> Result<(), EditError> {
+    if !text.check() {
+        return Err(EditError::NoChange);
+    }
+    let rate = project.settings.frame_rate;
+    let start = at.max(0);
+    let duration = rate.frames(Ticks(STILL_SECONDS * Ticks::PER_SECOND)).max(1);
+    let end = start + duration;
+    // ไล่จาก track บนสุดลงมาจนเจอตัวที่มีคลิปในช่วงนั้น ข้อความต้องอยู่เหนือภาพ
+    let visual = project.tracks.iter().enumerate().rev();
+    let mut chosen = None;
+    for (index, track) in visual.filter(|(_, t)| t.kind == TrackKind::Visual) {
+        if !track.is_free(start, end) {
+            break;
+        }
+        // ข้อความทั่วไปต้องไม่ปนอยู่ในรายการคำบรรยาย
+        if !track.locked && !track.hidden && !track.subtitles {
+            chosen = Some(index);
+        }
+    }
+    let index = match chosen {
+        Some(index) => index,
+        None => add_track(&mut project.tracks, TrackKind::Visual),
+    };
+    let mut transform = Transform::default();
+    place_at(&mut transform, place);
+    let track = &mut project.tracks[index];
+    track.clips.push(Clip {
+        id: Uuid::new_v4(),
+        media_id: Uuid::nil(),
+        sound: 0,
+        text: Some(text),
+        start,
+        duration,
+        source_in: Ticks(0),
+        speed: NORMAL_SPEED,
+        link: None,
+        transform,
+        effects: Vec::new(),
+        transitions: Transitions::default(),
+        volume: full_volume(),
+    });
+    track.sort();
+    Ok(())
+}
+
+/// แก้คลิปข้อความใน `ids` คลิปอื่นถูกข้าม
+fn change_texts(
+    project: &mut Project,
+    ids: &[ClipId],
+    mut change: impl FnMut(&mut Transform, &mut Text),
+) -> Result<(), EditError> {
+    let is_text = |id: &ClipId| project.find_clip(*id).is_some_and(|c| c.text.is_some());
+    let texts: Vec<ClipId> = ids.iter().copied().filter(is_text).collect();
+    if texts.is_empty() {
+        return Err(EditError::NotText(ids.first().copied().unwrap_or_default()));
+    }
+    change_visuals(project, &texts, |clip| {
+        if let Some(text) = &mut clip.text {
+            change(&mut clip.transform, text);
+        }
+    })
+}
+
+/// ข้อความของคลิปโดยไม่มี Animation ที่ `edge` ใช้กับขอบใหม่ที่เกิดจากการตัด
+pub(crate) fn without_motion(clip: &Clip, edge: Edge) -> Option<Box<Text>> {
+    let mut text = clip.text.clone()?;
+    match edge {
+        Edge::Start => text.enter = TextMotion::None,
+        Edge::End => text.exit = TextMotion::None,
+    }
+    Some(text)
+}
+
+/// คืนลำดับของ track ใหม่
+pub(crate) fn add_track(tracks: &mut Vec<Track>, kind: TrackKind) -> usize {
     let label = match kind {
         TrackKind::Visual => "ภาพ",
         TrackKind::Audio => "เสียง",
     };
+    add_named_track(tracks, kind, label)
+}
+
+/// ชื่อคือ `label` ตามด้วยเลขที่ยังไม่ซ้ำ คืนลำดับของ track ใหม่
+pub(crate) fn add_named_track(tracks: &mut Vec<Track>, kind: TrackKind, label: &str) -> usize {
     let names: HashSet<&str> = tracks.iter().map(|t| t.name.as_str()).collect();
     let name = (1..)
         .map(|n| format!("{label} {n}"))
@@ -942,6 +1257,7 @@ fn add_track(tracks: &mut Vec<Track>, kind: TrackKind) {
     let at = tracks.iter().rposition(|t| t.kind == kind);
     let at = at.map_or(tracks.len(), |i| i + 1);
     tracks.insert(at, Track::new(&name, kind));
+    at
 }
 
 fn remove_track(tracks: &mut Vec<Track>, id: TrackId) -> Result<(), EditError> {
@@ -954,14 +1270,7 @@ fn remove_track(tracks: &mut Vec<Track>, id: TrackId) -> Result<(), EditError> {
         return Err(EditError::Locked(id));
     }
     tracks.remove(index);
-    let mut members: HashMap<Uuid, usize> = HashMap::new();
-    for link in tracks.iter().flat_map(|t| &t.clips).filter_map(|c| c.link) {
-        *members.entry(link).or_default() += 1;
-    }
-    let clips = tracks.iter_mut().flat_map(|t| &mut t.clips);
-    for clip in clips.filter(|c| c.link.is_some_and(|l| members[&l] == 1)) {
-        clip.link = None;
-    }
+    sounds::settle_links(tracks);
     Ok(())
 }
 
@@ -1123,7 +1432,8 @@ fn place(
         {
             return Err(EditError::Locked(project.tracks[i].id));
         }
-        let link = (visual.is_some() && audio.is_some()).then(Uuid::new_v4);
+        let several = media.info.sound_count() > 1;
+        let link = (visual.is_some() && audio.is_some() || several).then(Uuid::new_v4);
         let group: Group = [visual, audio]
             .into_iter()
             .flatten()
@@ -1131,6 +1441,8 @@ fn place(
                 let clip = Clip {
                     id: Uuid::new_v4(),
                     media_id,
+                    sound: 0,
+                    text: None,
                     start: 0,
                     duration,
                     source_in: Ticks(0),
@@ -1144,18 +1456,26 @@ fn place(
                 (track, clip)
             })
             .collect();
-        if !group.is_empty() {
-            at = drop_group(&mut project.tracks, group, at)? + duration;
+        if let Some((_, main)) = group.first().cloned() {
+            let start = drop_group(&mut project.tracks, group, at)?;
+            if let Some(first) = audio {
+                sounds::place_rest(project, &Clip { start, ..main }, first);
+            }
+            sounds::settle_links(&mut project.tracks);
+            at = start + duration;
         }
     }
     Ok(())
 }
 
 /// ส่วนภาพและเสียงของแต่ละไฟล์เรียงต่อกัน ตำแหน่งนับจากไฟล์แรก
+/// `at` และ `insert` ใช้เลือก track ของเสียงแทร็กที่สองขึ้นไป การวางทับจะไม่ทับเพลงใน track นั้น
 fn place_items(
     project: &Project,
     media: &[MediaId],
     track: Option<TrackId>,
+    at: Frame,
+    insert: bool,
 ) -> Result<Vec<PasteItem>, EditError> {
     let rate = project.settings.frame_rate;
     let tracks = &project.tracks;
@@ -1184,10 +1504,38 @@ fn place_items(
             let locked = tracks.iter().find(|t| t.locked);
             return Err(EditError::Locked(locked.map(|t| t.id).unwrap_or_default()));
         }
-        let link = (parts.len() == 2).then(Uuid::new_v4);
-        items.extend(parts.into_iter().flatten().map(|track| PasteItem {
+        let mut parts: Vec<(TrackId, u32)> = parts.into_iter().flatten().map(|t| (t, 0)).collect();
+        if let Some(Some(first)) = audio {
+            let main: Vec<TrackId> = parts.iter().map(|p| p.0).collect();
+            let (start, end) = (at + offset, at + offset + duration);
+            let under = |t: &Track| -> Vec<Clip> {
+                let clips = t.clips.iter().filter(|c| c.overlaps(start, end));
+                clips.cloned().collect()
+            };
+            // คลิปที่ลิงก์กับคลิปซึ่งกำลังถูกทับอยู่แล้ว ถูกทับไปพร้อมกันได้
+            let replaced: HashSet<Uuid> = tracks
+                .iter()
+                .filter(|t| main.contains(&t.id))
+                .flat_map(under)
+                .filter_map(|c| c.link)
+                .collect();
+            let open = |t: &&Track| {
+                let same = |c: &Clip| c.link.is_some_and(|l| replaced.contains(&l));
+                t.kind == TrackKind::Audio && !t.locked && (insert || under(t).iter().all(same))
+            };
+            let rest = tracks.iter().skip_while(|t| t.id != first).skip(1);
+            parts.extend(
+                rest.filter(open)
+                    .map(|t| t.id)
+                    .zip(1..media.info.sound_count()),
+            );
+        }
+        let link = (parts.len() > 1).then(Uuid::new_v4);
+        items.extend(parts.into_iter().map(|(track, sound)| PasteItem {
             track,
             media: media_id,
+            sound,
+            text: None,
             offset,
             duration,
             source_in: Ticks(0),
@@ -1222,7 +1570,12 @@ fn move_clip(
         if project.tracks[index].locked {
             return Err(EditError::Locked(target));
         }
-        member.0 = index;
+        let old = std::mem::replace(&mut member.0, index);
+        // เสียงอีกแทร็กของคลิปเดียวกันอยู่ที่นั่น สองแทร็กจึงสลับที่กัน
+        let other = group.iter_mut().find(|(i, c)| *i == index && c.id != id);
+        if let Some(other) = other {
+            other.0 = old;
+        }
     }
     let (start, end) = (group[0].1.start, group[0].1.end());
     let tracks = &mut project.tracks;
@@ -1268,7 +1621,7 @@ fn set_value(clip: &mut Clip, param: ParamKind, value: f64, frame: Frame) {
         .set_at(frame - clip.start, value);
 }
 
-fn effect_param<'a>(
+pub(crate) fn effect_param<'a>(
     effect: &'a mut Effect,
     key: &str,
 ) -> Result<(&'a mut crate::transform::Param, effect::ParamSpec), EditError> {
@@ -1297,15 +1650,26 @@ fn change_effect(
         let found = effects.iter().position(|e| e.id == effect);
         Some(found.ok_or(EditError::UnknownEffect(effect))?)
     };
+    change_visual(project, clip, |c| {
+        let index = index.unwrap_or_else(|| {
+            c.effects.insert(0, Effect::new(EffectKind::Grade));
+            0
+        });
+        change(c, index)
+    })
+}
+
+/// แก้คลิปภาพคลิปเดียวด้วยการแก้ที่ล้มเหลวได้
+fn change_visual(
+    project: &mut Project,
+    clip: ClipId,
+    change: impl FnOnce(&mut Clip) -> Result<(), EditError>,
+) -> Result<(), EditError> {
     let mut result = Ok(());
     let mut change = Some(change);
     let outcome = change_visuals(project, &[clip], |c| {
         if let Some(change) = change.take() {
-            let index = index.unwrap_or_else(|| {
-                c.effects.insert(0, Effect::new(EffectKind::Grade));
-                0
-            });
-            result = change(c, index);
+            result = change(c);
         }
     });
     // ข้อผิดพลาดของการแก้บอกสาเหตุได้ชัดกว่า "ไม่มีอะไรเปลี่ยน"
@@ -1520,10 +1884,8 @@ fn trim(project: &mut Project, id: ClipId, edge: Edge, to: Frame) -> Result<(), 
     let rate = project.settings.frame_rate;
     let mut group = take_group(project, id)?;
     let clip = group[0].1.clone();
-    let media = project
-        .find_media(clip.media_id)
-        .ok_or(EditError::UnknownMedia(clip.media_id))?;
-    let still = media.info.kind == MediaKind::Image;
+    let source = project.source_of(&clip)?;
+    let still = source.is_still();
     let neighbours = || group.iter().flat_map(|(i, _)| &project.tracks[*i].clips);
     let (start, source_in, duration) = match edge {
         Edge::Start => {
@@ -1541,7 +1903,7 @@ fn trim(project: &mut Project, id: ClipId, edge: Edge, to: Frame) -> Result<(), 
         }
         Edge::End => {
             let next = neighbours().map(|c| c.start).filter(|s| *s >= clip.end());
-            let available = available_frames(media, clip.source_in, clip.speed, rate);
+            let available = source.available(clip.source_in, clip.speed, rate);
             let latest = next.min().unwrap_or(Frame::MAX).min(clip.start + available);
             let end = to.min(latest).max(clip.start + 1);
             (clip.start, clip.source_in, end - clip.start)
@@ -1582,9 +1944,7 @@ pub(crate) fn split(project: &mut Project, at: Frame, only: &[ClipId]) -> Result
         let kept = at - first.start;
         let skipped = first.source_span(kept, rate);
         let start = first.start;
-        let still = project
-            .find_media(first.media_id)
-            .is_some_and(|m| m.info.kind == MediaKind::Image);
+        let still = project.source_of(first).is_ok_and(|s| s.is_still());
         let link = first.link.map(|_| Uuid::new_v4());
         let mut right = left.clone();
         for (_, clip) in &mut right {
@@ -1593,6 +1953,7 @@ pub(crate) fn split(project: &mut Project, at: Frame, only: &[ClipId]) -> Result
             clip.duration -= kept;
             clip.shift_keyframes(kept);
             clip.transitions.start = None;
+            clip.text = without_motion(clip, Edge::Start);
             if !still {
                 clip.source_in.0 += skipped.0;
             }
@@ -1600,6 +1961,7 @@ pub(crate) fn split(project: &mut Project, at: Frame, only: &[ClipId]) -> Result
         for (_, clip) in &mut left {
             clip.duration = kept;
             clip.transitions.end = None;
+            clip.text = without_motion(clip, Edge::End);
         }
         put_group(&mut project.tracks, left, start);
         put_group(&mut project.tracks, right, at);

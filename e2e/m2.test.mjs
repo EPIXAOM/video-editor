@@ -151,7 +151,12 @@ test("trim and reorder with the mouse", async () => {
   const y = await rowY();
   await page.keyboard.press("End");
   await drag([(await xOf(146)) - 3, y], [(await xOf(126)) - 3, y]);
-  const trimmed = await ranges();
+  // การแก้ส่งไปที่ Rust หลังปล่อยเมาส์ จึงรอผลก่อนอ่าน
+  let trimmed = await ranges();
+  for (let i = 0; i < 40 && Math.abs(trimmed[1][1] - 126) > 1; i++) {
+    await sleep(50);
+    trimmed = await ranges();
+  }
   assert.ok(Math.abs(trimmed[1][1] - 126) <= 1, JSON.stringify(trimmed));
   await page.waitForFunction(
     (t) => document.querySelector("[data-testid=timecode]").innerText === t, timecode(trimmed[1][1]), { timeout: 500 },

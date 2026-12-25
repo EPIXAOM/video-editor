@@ -14,6 +14,7 @@ use ve_core::color;
 use ve_core::effect::EffectKind;
 use ve_core::media::FrameRate;
 use ve_core::media::MediaKind;
+use ve_core::text::{Motion, Text, TextMotion};
 use ve_core::timeline::{Clip, ClipId, Frame, Track, TrackId, TrackKind, available_frames};
 use ve_core::transition::{Active, TransitionKind};
 use ve_core::{Project, Ticks};
@@ -73,12 +74,21 @@ impl Compare {
     }
 }
 
+/// ข้อความที่วาดแล้ว ใช้ซ้ำทุกเฟรมจนกว่ารูปแบบหรือจำนวนอักษรที่พิมพ์แล้วจะเปลี่ยน
+struct Drawn {
+    clip: ClipId,
+    text: Text,
+    typed: usize,
+    layer: Vec<u8>,
+}
+
 pub struct TimelineVideo {
     tools: FfmpegTools,
     project: Arc<Project>,
     size: FrameSize,
     position: Frame,
     readers: Vec<TrackReader>,
+    texts: Vec<Drawn>,
     compositor: Compositor,
     /// ชั้นของเฟรมล่าสุดเรียงจาก track ล่างขึ้นบน
     layers: Vec<u8>,
@@ -103,6 +113,7 @@ impl TimelineVideo {
             size,
             position,
             readers: Vec::new(),
+            texts: Vec::new(),
             compositor: Compositor::new(),
             layers: Vec::new(),
             shown: Vec::new(),
@@ -158,7 +169,10 @@ impl TimelineVideo {
             for clip in &wanted {
                 let start = self.layers.len();
                 let mut layers = std::mem::take(&mut self.layers);
-                let result = self.read_clip(index, clip, &wanted, &mut layers);
+                let result = match &clip.text {
+                    Some(text) => self.draw_text(clip, text, &mut layers),
+                    None => self.read_clip(index, clip, &wanted, &mut layers),
+                };
                 self.layers = layers;
                 match result {
                     Ok(()) => self.shown.push((track.id, (*clip).clone())),
@@ -175,6 +189,7 @@ impl TimelineVideo {
             self.preopen(index, track);
         }
 
+        self.keep_shown_texts();
         let composed = self.compose(out);
         self.position += 1;
         match (first_error, composed) {
@@ -222,7 +237,7 @@ impl TimelineVideo {
                     clip.source_in,
                     clip.speed,
                 );
-            if !same_picture {
+            if !same_picture || old.text.is_some() != clip.text.is_some() {
                 return Ok(false);
             }
             clips.push((track, clip.clone()));
@@ -233,6 +248,21 @@ impl TimelineVideo {
         self.shown = clips;
         self.project = project;
         self.position = frame;
+        // ข้อความวาดใหม่ได้ทันทีโดยไม่ต้องอ่านไฟล์
+        let layer_len = self.size.layer_len();
+        for index in 0..self.shown.len() {
+            let clip = self.shown[index].1.clone();
+            if let Some(text) = &clip.text {
+                let mut layer = Vec::with_capacity(layer_len);
+                let drawn = self.draw_text(&clip, text, &mut layer);
+                if let Err(e) = drawn {
+                    self.position += 1;
+                    return Err(e);
+                }
+                self.layers[index * layer_len..][..layer_len].copy_from_slice(&layer);
+            }
+        }
+        self.keep_shown_texts();
         let composed = self.compose(out);
         self.position += 1;
         composed
@@ -254,10 +284,11 @@ impl TimelineVideo {
             .map(|(data, (_, clip))| {
                 let (yuv, alpha) = data.split_at(layer_len - luma);
                 let at = clip.transform.at(self.position - clip.start);
+                let motion = self.motion(clip);
                 let mut placement = Placement::centered(width, height);
-                placement.center_x += (at.x * ratio) as f32;
-                placement.center_y += (at.y * ratio) as f32;
-                placement.scale_x = (at.scale / 100.0) as f32;
+                placement.center_x += (at.x * ratio + motion.dx * f64::from(height)) as f32;
+                placement.center_y += (at.y * ratio + motion.dy * f64::from(height)) as f32;
+                placement.scale_x = (at.scale / 100.0 * motion.scale) as f32;
                 placement.scale_y = placement.scale_x;
                 placement.rotation = at.rotation as f32;
                 placement.crop = crop_of_layer(project, clip, self.size, at.crop);
@@ -267,7 +298,7 @@ impl TimelineVideo {
                     width,
                     height,
                     placement,
-                    opacity: (at.opacity / 100.0) as f32,
+                    opacity: (at.opacity / 100.0 * motion.opacity) as f32,
                     effects: effects_at(clip, self.position - clip.start, ratio, rate),
                     // เฟรมบน Timeline เหมือนกันทั้ง Preview และ Export
                     seed: self.position.max(0) as u32,
@@ -310,6 +341,52 @@ impl TimelineVideo {
             .compose_with(width, height, &layers, &transitions, &mut before)?;
         copy_left(&before, &mut out[start..], width as usize, luma, columns);
         Ok(())
+    }
+
+    /// Animation ของข้อความ ณ เฟรมปัจจุบัน คลิปอื่นไม่มี
+    fn motion(&self, clip: &Clip) -> Motion {
+        let text = clip.text.as_ref();
+        text.map_or(Motion::STILL, |t| {
+            t.motion_at(self.position - clip.start, clip.duration)
+        })
+    }
+
+    fn draw_text(&mut self, clip: &Clip, text: &Text, out: &mut Vec<u8>) -> Result<()> {
+        // Animation อื่นใช้ภาพเดิมแล้วย้ายหรือปรับความทึบ จึงไม่ต้องวาดใหม่
+        let text = Text {
+            enter: TextMotion::None,
+            exit: TextMotion::None,
+            enter_duration: 1,
+            exit_duration: 1,
+            ..text.clone()
+        };
+        let failed = |e: ve_text::TextError| MediaError::Render(e.to_string());
+        let typed = ve_text::typed(&text, self.motion(clip).shown).map_err(failed)?;
+        let same = |d: &Drawn| d.clip == clip.id && d.typed == typed && d.text == text;
+        if let Some(drawn) = self.texts.iter().find(|d| same(d)) {
+            out.extend_from_slice(&drawn.layer);
+            return Ok(());
+        }
+        let (width, height) = (self.size.width(), self.size.height());
+        let ratio = f64::from(width) / f64::from(self.project.settings.width);
+        let mut layer = Vec::with_capacity(self.size.layer_len());
+        ve_text::draw(&text, width, height, ratio, typed, &mut layer).map_err(failed)?;
+        out.extend_from_slice(&layer);
+        self.texts.retain(|d| d.clip != clip.id);
+        self.texts.push(Drawn {
+            clip: clip.id,
+            text,
+            typed,
+            layer,
+        });
+        Ok(())
+    }
+
+    /// คืนหน่วยความจำของข้อความที่ผ่านไปแล้ว
+    fn keep_shown_texts(&mut self) {
+        let shown = &self.shown;
+        self.texts
+            .retain(|d| shown.iter().any(|(_, c)| c.id == d.clip));
     }
 
     /// ต่อภาพของคลิป ณ เฟรมปัจจุบันท้าย `out` ใช้ตัวอ่านเดิมถ้าอ่านต่อเนื่องกัน
@@ -417,6 +494,9 @@ impl TimelineVideo {
         let Some((clip, first)) = next.map(|i| (&track.clips[i], track.first_shown(i))) else {
             return;
         };
+        if clip.text.is_some() {
+            return;
+        }
         let rate = self.project.settings.frame_rate;
         let known = |s: &Source| {
             s.clip.id == clip.id || (first == clip.start && s.clip.continues_into(clip, rate))

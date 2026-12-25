@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/audio", "crates/core", "crates/export", "crates/library", "crates/media", "crates/playback", "crates/render", "crates/storage", "src-tauri"]
+members = ["crates/audio", "crates/core", "crates/export", "crates/library", "crates/media", "crates/playback", "crates/render", "crates/storage", "crates/text", "src-tauri"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 publish = false
 
@@ -16,6 +16,7 @@ ve-media = { path = "crates/media" }
 ve-playback = { path = "crates/playback" }
 ve-render = { path = "crates/render" }
 ve-storage = { path = "crates/storage" }
+ve-text = { path = "crates/text" }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
@@ -31,6 +32,10 @@ lto = "thin"
 
 # ผสมภาพทีละพิกเซลบน CPU ช้ามากถ้าไม่ optimize แม้ใน debug build (ใช้ทดสอบกับโปรแกรมจริง)
 [profile.dev.package.ve-render]
+opt-level = 3
+
+# แปลงสีและเบลอเงาทีละพิกเซล
+[profile.dev.package.ve-text]
 opt-level = 3
 
 # เหตุผลเดียวกันกับ Filter เสียง ซึ่งต้องทำทันระหว่างเล่น

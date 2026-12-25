@@ -49,7 +49,9 @@ fn video(seconds: i64) -> MediaRef {
                 codec: String::new(),
                 sample_rate: 48_000,
                 channels: 2,
+                title: None,
             }),
+            more_audio: None,
         },
     }
 }

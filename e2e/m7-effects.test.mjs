@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { answerDialog, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, clipTab, dropFiles, ffmpeg, launch, resetWork, work } from "./driver.mjs";
 
 const halves = join(work, "สองสี.mp4");
 let app;
@@ -61,6 +61,7 @@ before(async () => {
   await page.locator("[data-testid=timeline]").click({ position: { x: 5, y: 5 } }).catch(() => {});
   await page.keyboard.press("Home");
   await lane("ภาพ 1").getByRole("option").first().click({ position: { x: 40, y: 10 } });
+  await clipTab(page, "เอฟเฟกต์");
   await page.locator("section[aria-label='เอฟเฟกต์']").waitFor();
   plain = await exported();
 });

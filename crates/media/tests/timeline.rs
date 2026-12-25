@@ -226,8 +226,12 @@ fn sound(project: &Arc<Project>, from: i64, samples: usize) -> Vec<f32> {
 
 /// ค่าของแต่ละ sample บอกเวลาของตัวเอง
 fn ramp() -> PathBuf {
-    let source = Path::new("aevalsrc='t/10':s=48000:d=4");
-    ffmpeg(&["-f", "lavfi"], source, &["-c:a", "pcm_f32le"], "ramp.wav")
+    // test รันพร้อมกัน จึงสร้างไฟล์ครั้งเดียว ไม่อย่างนั้นอีก test จะอ่านไฟล์ที่ยังเขียนไม่เสร็จ
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| {
+        let source = Path::new("aevalsrc='t/10':s=48000:d=4");
+        ffmpeg(&["-f", "lavfi"], source, &["-c:a", "pcm_f32le"], "ramp.wav")
+    });
+    PATH.clone()
 }
 
 #[test]
@@ -484,13 +488,17 @@ fn sound_follows_the_clip_speed() {
 
 /// เสียงคงที่ 0.5 ทั้งไฟล์
 fn steady() -> PathBuf {
-    let source = Path::new("aevalsrc='0.5':s=48000:d=4");
-    ffmpeg(
-        &["-f", "lavfi"],
-        source,
-        &["-c:a", "pcm_f32le"],
-        "steady.wav",
-    )
+    // test รันพร้อมกัน จึงสร้างไฟล์ครั้งเดียว ไม่อย่างนั้นอีก test จะอ่านไฟล์ที่ยังเขียนไม่เสร็จ
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| {
+        let source = Path::new("aevalsrc='0.5':s=48000:d=4");
+        ffmpeg(
+            &["-f", "lavfi"],
+            source,
+            &["-c:a", "pcm_f32le"],
+            "steady.wav",
+        )
+    });
+    PATH.clone()
 }
 
 #[test]
@@ -599,5 +607,102 @@ fn clip_volume_follows_its_keyframes_smoothly() {
             "{frame}: {} not {expected}",
             pair[0]
         );
+    }
+}
+
+/// ภาพหนึ่งแทร็กกับเสียงสามแทร็กที่ค่าต่างกัน เหมือนไฟล์จากโปรแกรมอัดจอ
+fn recording() -> PathBuf {
+    let path = file("three sounds.mkv");
+    let tone = |value: &str, layout: &str| format!("aevalsrc='{value}':s=48000:d=2:c={layout}");
+    let mut cmd = Process::new(&TOOLS.ffmpeg);
+    cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i"]);
+    cmd.arg("color=red:s=64x64:r=30:d=2");
+    for source in [
+        tone("0.1|0.1", "stereo"),
+        tone("0.2", "mono"),
+        tone("0.3|0.3", "stereo"),
+    ] {
+        cmd.args(["-f", "lavfi", "-i", &source]);
+    }
+    cmd.args([
+        "-map",
+        "0",
+        "-map",
+        "1",
+        "-map",
+        "2",
+        "-map",
+        "3",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "pcm_f32le",
+    ]);
+    cmd.args(["-metadata:s:a:1", "title=ไมค์"]).arg(&path);
+    assert!(cmd.status().unwrap().success());
+    path
+}
+
+#[test]
+fn every_sound_of_a_file_plays_from_its_own_track() {
+    use ve_core::timeline::TrackKind::Audio;
+    let path = recording();
+    let mut h = project(FPS30, &[]);
+    let mut media = MediaRef {
+        id: Uuid::new_v4(),
+        path: path.clone(),
+        size_bytes: 0,
+        fingerprint: "three".into(),
+        info: probe::probe(&TOOLS, &path).unwrap(),
+    };
+    let titles: Vec<_> = media.info.sounds().map(|s| s.title.as_deref()).collect();
+    assert_eq!(titles, [None, Some("ไมค์"), None]);
+
+    // โปรเจกต์จากเวอร์ชันก่อนรู้จักแทร็กเดียว อ่านที่เหลือเพิ่มตอนเปิด
+    let complete = media.clone();
+    media.info.more_audio = None;
+    ve_media::import::find_sounds(&TOOLS, std::slice::from_mut(&mut media));
+    assert_eq!(media, complete);
+
+    let dir = file("three sounds cache");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (sound, level) in [(0, 0.1), (1, 0.2), (2, 0.3)] {
+        let peaks = ve_media::waveform::load_or_create(&TOOLS, &media, sound, &dir).unwrap();
+        let expected = (level * 255.0_f32).round() as u8;
+        assert!(peaks[5..190].iter().all(|p| *p == expected), "{sound}");
+    }
+
+    let id = media.id;
+    h.apply(Command::AddMedia(vec![media])).unwrap();
+    let place = |h: &mut History| {
+        run(
+            h,
+            T::Place {
+                media: vec![id],
+                at: Some(0),
+                track: None,
+                mode: None,
+            },
+        )
+    };
+    let level = |h: &History| sound(&h.current(), 0, 48_000)[40_000];
+    place(&mut h);
+    assert!((level(&h) - 0.1).abs() < 1e-4, "one track waits");
+    h.undo();
+    run(&mut h, T::AddTrack { kind: Audio });
+    run(&mut h, T::AddTrack { kind: Audio });
+    place(&mut h);
+    assert!((level(&h) - 0.6).abs() < 1e-4, "{}", level(&h));
+    let picture = h.current().tracks[0].clips[0].id;
+    for (wanted, expected) in [(vec![1], 0.2), (vec![0, 2], 0.4)] {
+        run(
+            &mut h,
+            T::SetSounds {
+                clip: picture,
+                sounds: wanted,
+            },
+        );
+        assert!((level(&h) - expected).abs() < 1e-4, "{}", level(&h));
     }
 }

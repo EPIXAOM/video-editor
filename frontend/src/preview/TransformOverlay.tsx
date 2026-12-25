@@ -6,6 +6,7 @@ import { paramAt, roundFor, transformOf } from "../keyframes";
 import { startGesture } from "../services/gesture";
 import { useApp } from "../stores/app";
 import { usePlayer } from "../stores/player";
+import { texts, useTextBox } from "../stores/text";
 
 type Point = { x: number; y: number };
 
@@ -32,7 +33,7 @@ export function TransformOverlay() {
     .filter((c) => selected.has(c.id));
   const [clip] = visual;
   if (visual.length !== 1 || !clip || frame < clip.start || frame >= clip.start + clip.duration) return null;
-  return <Box project={project} clip={clip} frame={frame} />;
+  return <Box key={clip.id} project={project} clip={clip} frame={frame} />;
 }
 
 function Box({ project, clip, frame }: { project: Project; clip: Clip; frame: number }) {
@@ -47,6 +48,7 @@ function Box({ project, clip, frame }: { project: Project; clip: Clip; frame: nu
   // ค่าระหว่างลาก ใช้วาดกรอบทันทีโดยไม่ต้องรอภาพจริง
   const [live, setLive] = useState<Partial<Record<ParamKind, number>> | null>(null);
   const { width: W, height: H } = project.settings;
+  const written = useTextBox(clip.text);
 
   useEffect(() => {
     const element = svg.current;
@@ -81,10 +83,13 @@ function Box({ project, clip, frame }: { project: Project; clip: Clip; frame: nu
       y: center.y + sx * Math.sin(angle) + sy * Math.cos(angle),
     };
   };
-  const left = -cw / 2 + (cl / 100) * cw;
-  const right = cw / 2 - (cr / 100) * cw;
-  const top = -ch / 2 + (ct / 100) * ch;
-  const bottom = ch / 2 - (cb / 100) * ch;
+  // กรอบของข้อความคือตัวอักษรที่เห็น ไม่ใช่ทั้งภาพ
+  const { left, right, top, bottom } = written ?? {
+    left: -cw / 2 + (cl / 100) * cw,
+    right: cw / 2 - (cr / 100) * cw,
+    top: -ch / 2 + (ct / 100) * ch,
+    bottom: ch / 2 - (cb / 100) * ch,
+  };
   const corners = [place({ x: left, y: top }), place({ x: right, y: top }), place({ x: right, y: bottom }), place({ x: left, y: bottom })];
   const topMiddle = place({ x: (left + right) / 2, y: top });
   // จุดหมุนอยู่เหนือขอบบนตามแนวที่หมุนแล้ว ระยะคงที่บนจอ
@@ -165,8 +170,10 @@ function Box({ project, clip, frame }: { project: Project; clip: Clip; frame: nu
       <polygon
         points={outline} fill="transparent" stroke="var(--color-accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke"
         className="pointer-events-auto cursor-move" aria-label="ลากเพื่อย้ายภาพ" role="presentation"
-        onPointerDown={begin("move")} {...handlers}
-      />
+        onPointerDown={begin("move")} {...handlers} onDoubleClick={() => clip.text && texts.focus()}
+      >
+        {clip.text && <title>ลากเพื่อย้าย ดับเบิลคลิกเพื่อแก้ข้อความ</title>}
+      </polygon>
       <line
         x1={topMiddle.x} y1={topMiddle.y} x2={knob.x} y2={knob.y}
         stroke="var(--color-accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke"

@@ -2,10 +2,13 @@
 
 use crate::audio::{Filter, filters_ok, gain_of};
 use crate::effect::Effect;
+use crate::folder::folders_ok;
+use crate::marker::markers_ok;
 use crate::media::{FrameRate, MediaId, MediaKind, MediaRef};
+use crate::text::Text;
 use crate::transform::{Param, Transform};
 use crate::transition::Transitions;
-use crate::{Project, Ticks};
+use crate::{EditError, Project, Ticks};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -20,8 +23,17 @@ pub type Frame = i64;
 pub struct Clip {
     #[ts(type = "string")]
     pub id: ClipId,
+    /// คลิปข้อความเป็น nil เพราะไม่มีไฟล์
     #[ts(type = "string")]
     pub media_id: MediaId,
+    /// ลำดับแทร็กเสียงในไฟล์ที่คลิปเสียงนี้เล่น เริ่มที่ 0 คลิปภาพเป็น 0 เสมอ
+    #[serde(default, skip_serializing_if = "is_first")]
+    #[ts(as = "Option<u32>", optional)]
+    pub sound: u32,
+    /// มีเฉพาะคลิปข้อความ ซึ่งอยู่บน track ภาพและทำตัวเหมือนภาพนิ่ง
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(as = "Option<Text>", optional)]
+    pub text: Option<Box<Text>>,
     #[ts(type = "number")]
     pub start: Frame,
     #[ts(type = "number")]
@@ -50,6 +62,10 @@ pub struct Clip {
     #[serde(default = "full_volume", skip_serializing_if = "is_full_volume")]
     #[ts(as = "Option<Param>", optional)]
     pub volume: Param,
+}
+
+fn is_first(sound: &u32) -> bool {
+    *sound == 0
 }
 
 pub fn full_volume() -> Param {
@@ -116,6 +132,11 @@ impl Clip {
             effect.params_mut().for_each(|p| p.retime(&convert));
         }
         self.volume.retime(&convert);
+        if let Some(text) = &mut self.text {
+            for duration in [&mut text.enter_duration, &mut text.exit_duration] {
+                *duration = convert(*duration).max(1);
+            }
+        }
     }
 
     /// ค่าทั้งหมดถูกต้อง คลิปเสียงไม่มีค่าภาพ และคลิปภาพไม่มีระดับเสียง
@@ -139,7 +160,8 @@ impl Clip {
 
     /// `next` ต่อจากคลิปนี้ทั้งบน Timeline และในไฟล์ต้นฉบับ เช่นหลังตัดแบ่งโดยไม่ได้ย้าย
     pub fn continues_into(&self, next: &Clip, rate: FrameRate) -> bool {
-        self.media_id == next.media_id
+        self.text.is_none()
+            && (self.media_id, self.sound) == (next.media_id, next.sound)
             && self.speed == next.speed
             && self.end() == next.start
             && self.source_in.0 + self.source_span(self.duration, rate).0 == next.source_in.0
@@ -179,6 +201,10 @@ pub struct Track {
     /// ใช้กับ track ภาพ ไม่แสดงทั้งใน Preview และ Export
     #[serde(default)]
     pub hidden: bool,
+    /// track ภาพที่เก็บคำบรรยาย แสดงเป็นรายการให้แก้ และส่งออกเป็น SRT ได้
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub subtitles: bool,
     /// ใช้กับ track เสียง
     #[serde(default)]
     pub muted: bool,
@@ -207,6 +233,7 @@ impl Track {
             kind,
             locked: false,
             hidden: false,
+            subtitles: false,
             muted: false,
             solo: false,
             gain_db: 0.0,
@@ -266,7 +293,54 @@ pub fn available_frames(media: &MediaRef, source_in: Ticks, speed: u32, rate: Fr
     }
 }
 
+/// ที่มาของภาพและเสียงในคลิป
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    Media(&'a MediaRef),
+    Text,
+}
+
+impl Source<'_> {
+    /// ภาพนิ่งและข้อความไม่มีเวลาในตัวเอง จึงยืดได้ไม่จำกัดและไม่มีความเร็ว
+    pub fn is_still(self) -> bool {
+        match self {
+            Self::Media(media) => media.info.kind == MediaKind::Image,
+            Self::Text => true,
+        }
+    }
+
+    pub fn available(self, source_in: Ticks, speed: u32, rate: FrameRate) -> Frame {
+        match self {
+            Self::Media(media) => available_frames(media, source_in, speed, rate),
+            Self::Text => Frame::MAX / 4,
+        }
+    }
+
+    /// `sound` คือแทร็กเสียงในไฟล์
+    pub fn fits(self, track: TrackKind, sound: u32) -> bool {
+        match (self, track) {
+            (Self::Media(media), TrackKind::Visual) => media.info.video.is_some() && sound == 0,
+            (Self::Media(media), TrackKind::Audio) => sound < media.info.sound_count(),
+            (Self::Text, kind) => kind == TrackKind::Visual && sound == 0,
+        }
+    }
+}
+
 impl Project {
+    pub(crate) fn source(&self, media: MediaId, text: bool) -> Result<Source<'_>, EditError> {
+        if text {
+            return Ok(Source::Text);
+        }
+        let media = self
+            .find_media(media)
+            .ok_or(EditError::UnknownMedia(media))?;
+        Ok(Source::Media(media))
+    }
+
+    pub(crate) fn source_of(&self, clip: &Clip) -> Result<Source<'_>, EditError> {
+        self.source(clip.media_id, clip.text.is_some())
+    }
+
     /// เฟรมถัดจากคลิปสุดท้าย เท่ากับความยาวของ Timeline
     pub fn end(&self) -> Frame {
         let ends = self.tracks.iter().filter_map(|t| t.clips.last());
@@ -313,6 +387,12 @@ impl Project {
         if !GAIN_RANGE.contains(&self.master.gain_db) || !filters_ok(&self.master.filters) {
             return Err("the master has a bad filter".into());
         }
+        if !markers_ok(&self.markers) {
+            return Err("a marker is out of range".into());
+        }
+        if !folders_ok(self) {
+            return Err("the media folders do not fit together".into());
+        }
         for track in &self.tracks {
             if !track.mix_ok() {
                 return Err(format!("track {} has a bad filter", track.id));
@@ -326,23 +406,24 @@ impl Project {
                 if clip.duration < 1 || clip.start < previous_end {
                     return Err(format!("clip {id} overlaps or is empty"));
                 }
-                let media = self
-                    .find_media(clip.media_id)
-                    .ok_or_else(|| format!("clip {id} has no media"))?;
+                let source = self
+                    .source_of(clip)
+                    .map_err(|_| format!("clip {id} has no media"))?;
+                if let Some(text) = &clip.text
+                    && !(text.check() && clip.media_id.is_nil() && clip.link.is_none())
+                {
+                    return Err(format!("clip {id} has a bad text"));
+                }
                 if !SPEED_RANGE.contains(&clip.speed)
-                    || (media.info.kind == MediaKind::Image && clip.speed != NORMAL_SPEED)
+                    || (source.is_still() && clip.speed != NORMAL_SPEED)
                 {
                     return Err(format!("clip {id} has speed {}", clip.speed));
                 }
-                let available = available_frames(media, clip.source_in, clip.speed, rate);
+                let available = source.available(clip.source_in, clip.speed, rate);
                 if clip.source_in < Ticks(0) || clip.duration > available {
                     return Err(format!("clip {id} is outside its source"));
                 }
-                let usable = match track.kind {
-                    TrackKind::Visual => media.info.video.is_some(),
-                    TrackKind::Audio => media.info.audio.is_some(),
-                };
-                if !usable {
+                if !source.fits(track.kind, clip.sound) {
                     return Err(format!("clip {id} is on the wrong kind of track"));
                 }
                 let audio = track.kind == TrackKind::Audio;

@@ -20,7 +20,7 @@ const tile = (name) => page.locator("section[aria-label='ไฟล์ในโ�
 const press = async (key, times) => {
   for (let i = 0; i < times; i++) await page.keyboard.press(key);
 };
-const field = (name) => dialog().getByLabel(name);
+const field = (name) => dialog().getByLabel(name, { exact: true });
 
 /** หมายเลขที่ฝังไว้ของทุกเฟรมในไฟล์ */
 function numbersIn(file) {
@@ -43,7 +43,7 @@ const probe = (file) =>
 async function openExport() {
   await page.keyboard.press("Control+E");
   // ตรวจ encoder ครั้งแรกใช้เวลาหลายวินาที
-  await page.waitForFunction(() => !document.querySelector("dialog button[type=submit]").disabled, null, { timeout: 30_000 });
+  await page.waitForFunction(() => document.querySelector("dialog button[type=submit]")?.disabled === false, null, { timeout: 30_000 });
 }
 async function exportTo(file) {
   answerDialog(file);
@@ -104,7 +104,7 @@ test("cut, join and export; the file has exactly the chosen frames", async () =>
 
 test("size, quality and H.265 are respected", async () => {
   await openExport();
-  await field("รูปแบบ").selectOption("H.265");
+  await field("Codec ภาพ").selectOption("H.265");
   await field("ขนาดภาพ").selectOption({ label: "1280×720" });
   await field("คุณภาพ").selectOption("small");
   // ไม่มีนามสกุลก็ต้องได้ .mp4
@@ -126,10 +126,10 @@ test("cancel midway keeps the old file and leaves nothing behind", async () => {
   const file = join(out, "ของเดิม.mp4");
   writeFileSync(file, "งานเดิม");
   await openExport();
-  await field("รูปแบบ").selectOption("H.264");
+  await field("Codec ภาพ").selectOption("H.264");
   await field("คุณภาพ").selectOption("medium");
-  await field("ขนาดภาพ").selectOption("0");
-  await field("เข้ารหัสด้วย").selectOption("libopenh264");
+  await field("ขนาดภาพ").selectOption("null");
+  await field("เข้ารหัสด้วย").selectOption("software");
   await exportTo(file);
   await page.waitForFunction(() => /[1-9]\d*%/.test(document.querySelector("dialog").innerText), null, { timeout: 30_000 });
   await dialog().getByText(/เฟรม\/วินาที/).waitFor();
@@ -166,7 +166,7 @@ test("problems are explained and can be corrected in the same window", async () 
 
 test("closing Windows during an export still cleans up", async () => {
   await openExport();
-  await field("เข้ารหัสด้วย").selectOption("libopenh264");
+  await field("เข้ารหัสด้วย").selectOption("software");
   await exportTo(join(out, "ค้าง.mp4"));
   await page.waitForFunction(() => /[1-9]\d*%/.test(document.querySelector("dialog").innerText), null, { timeout: 30_000 });
   // ปิดหน้าต่างโดยไม่ผ่านการถาม เหมือนตอน Windows สั่งปิด

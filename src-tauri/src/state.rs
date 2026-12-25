@@ -1,5 +1,6 @@
 use crate::error::UserError;
 use crate::preferences::Preferences;
+use crate::voice_commands::Voice;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +13,7 @@ use ve_core::transition::TransitionView;
 use ve_core::{History, Project};
 use ve_library::Library;
 use ve_media::cache::Cache;
+use ve_media::encoders::EncoderStatus;
 use ve_media::proxy::Proxies;
 use ve_playback::Player;
 use ve_storage::backup::BackupStore;
@@ -148,6 +150,8 @@ pub struct AppState {
     pub import: JobSlot,
     pub export: JobSlot,
     pub last_export: Mutex<Option<PathBuf>>,
+    /// None จนกว่าจะตรวจเครื่องเสร็จครั้งแรก
+    pub encoders: Mutex<Option<Vec<EncoderStatus>>>,
     pub thumbnail_jobs: Semaphore,
     pub waveform_jobs: Semaphore,
     pub cache: Arc<Cache>,
@@ -155,6 +159,8 @@ pub struct AppState {
     pub preferences: Mutex<Preferences>,
     pub player: Player,
     pub library: Library,
+    /// มีเมื่อหน้าต่างอัดเสียงเปิดอยู่เท่านั้น
+    pub voice: Mutex<Option<Voice>>,
 }
 
 /// ข้อมูลในล็อกถูกแทนที่ทั้งชุดเสมอ จึงใช้ต่อได้แม้ thread อื่น panic
@@ -180,6 +186,7 @@ impl AppState {
             import: JobSlot::default(),
             export: JobSlot::default(),
             last_export: Mutex::new(None),
+            encoders: Mutex::new(None),
             thumbnail_jobs: Semaphore::new(THUMBNAIL_JOBS),
             waveform_jobs: Semaphore::new(WAVEFORM_JOBS),
             cache,
@@ -187,6 +194,7 @@ impl AppState {
             preferences: Mutex::new(Preferences::load(&database)),
             player,
             library,
+            voice: Mutex::default(),
             database: Mutex::new(database),
         }
     }

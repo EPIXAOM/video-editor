@@ -50,7 +50,7 @@ export function useEffectCatalog(): EffectCatalog | null {
 
 export const specOf = (catalog: EffectCatalog, kind: EffectKind) => catalog.effects.find((e) => e.kind === kind);
 
-const paramOf = (effect: Effect, spec: ParamSpec) => effect.params[spec.key] ?? { value: spec.default };
+export const paramOf = (effect: Effect, spec: ParamSpec) => effect.params[spec.key] ?? { value: spec.default };
 
 /**
  * Effect ของคลิปภาพที่เลือก ทำงานจากบนลงล่าง ลำดับจึงเปลี่ยนภาพได้
@@ -91,7 +91,7 @@ export function EffectsPanel({ clips }: { clips: Clip[] }) {
           </ol>
           <button
             type="button" className="mt-2 h-7 w-full rounded-md bg-raised text-xs hover:text-accent"
-            onClick={() => presets.ask({ type: "save", clip: clip.id, name: "Preset ใหม่" })}
+            onClick={() => presets.ask({ type: "save", clip: clip.id, name: "Effect ของฉัน" })}
           >
             บันทึกเป็น Preset
           </button>
@@ -172,7 +172,7 @@ function EffectCard(props: {
             p.choices.length > 0 ? (
               <ChoiceRow key={p.key} spec={p} effect={effect} clip={clip} name={`${p.label}ของ${name}`} />
             ) : (
-              <ParamRow key={p.key} binding={binding(p, effect, clip, name)} clip={clip} at={at} />
+              <ParamRow key={p.key} binding={effectBinding(p, effect, clip, name)} clip={clip} at={at} />
             ),
           )}
           <InterpolationField
@@ -188,7 +188,7 @@ function EffectCard(props: {
   );
 }
 
-function binding(spec: ParamSpec, effect: Effect, clip: Clip, effectName: string): ParamBinding {
+export function effectBinding(spec: ParamSpec, effect: Effect, clip: Clip, effectName: string): ParamBinding {
   const target = { clip: clip.id, effect: effect.id, key: spec.key };
   return {
     key: spec.key,

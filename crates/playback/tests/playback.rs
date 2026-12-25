@@ -457,6 +457,8 @@ fn every_filter_on_four_tracks_plays_without_gaps() {
     let items = sound[1..].iter().map(|track| PasteItem {
         track: *track,
         media: source.media_id,
+        sound: 0,
+        text: None,
         offset: 0,
         duration: source.duration,
         source_in: source.source_in,

@@ -2,18 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
+import { VoiceDialog } from "./audio/VoiceDialog";
 import { handleShortcut } from "./commands";
 import { ErrorBanner, ImportReportDialog, UnsavedDialog } from "./components/Messages";
 import { DiagnosticsPage } from "./diagnostics/DiagnosticsPage";
 import { Editor } from "./editor/Editor";
 import { PreferencesDialog } from "./editor/PreferencesDialog";
-import { ShortcutsDialog } from "./editor/ShortcutsDialog";
 import { ProjectDialogs } from "./editor/ProjectDialogs";
 import { ExportDialog } from "./export/ExportDialog";
 import type { DiagnosticsInfo } from "./generated/DiagnosticsInfo";
+import { MarkerDialog } from "./timeline/Markers";
 import { StartScreen } from "./start/StartScreen";
 import { actions, useApp } from "./stores/app";
 import { useExport } from "./stores/export";
+import { useVoice, voiceBusy } from "./stores/voice";
 
 export function App() {
   const ready = useApp((s) => s.ready);
@@ -38,6 +40,10 @@ export function App() {
       e.preventDefault();
       if (useExport.getState().step.name === "running") {
         useExport.setState({ notice: "กำลังส่งออกอยู่ กดยกเลิกการส่งออกก่อนจึงปิดโปรแกรมได้" });
+      } else if (voiceBusy()) {
+        useVoice.setState({
+          error: { code: "VOICE_BUSY", message: "กำลังอัดเสียงอยู่", hint: "หยุดอัดก่อนจึงปิดโปรแกรมได้", detail: "" },
+        });
       } else {
         void actions.quit();
       }
@@ -66,8 +72,9 @@ export function App() {
       <ImportReportDialog />
       <ExportDialog />
       <ProjectDialogs />
+      <MarkerDialog />
+      <VoiceDialog />
       <PreferencesDialog />
-      <ShortcutsDialog />
     </div>
   );
 }

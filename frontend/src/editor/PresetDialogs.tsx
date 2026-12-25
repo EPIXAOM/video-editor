@@ -1,10 +1,21 @@
 import { useState } from "react";
 import { Button } from "../components/Button";
 import { Modal } from "../components/Modal";
+import { savableParts } from "../motion/lanes";
+import { useApp } from "../stores/app";
 import { presets, usePresets } from "../stores/presets";
+import { allClips } from "../timeline/geometry";
 
 const close = () => presets.ask(null);
 const MAX_NAME = 60;
+
+/** บอกให้ชัดว่ากำลังจะเก็บอะไรของคลิปนี้ */
+function contents(id: string): string {
+  const project = useApp.getState().view?.project;
+  const { effects, motion } = savableParts(project && allClips(project).find((c) => c.id === id));
+  const parts = [effects > 0 && `Effect ${effects} ตัว`, motion.length > 0 && `การเคลื่อนไหวของ${motion.join(" ")}`];
+  return `เก็บ ${parts.filter(Boolean).join(" และ ")}`;
+}
 
 export function PresetDialogs() {
   const asking = usePresets((s) => s.asking);
@@ -39,7 +50,7 @@ export function PresetDialogs() {
   return (
     <NameDialog
       title="บันทึกเป็น Preset" initial={asking.name} submit="บันทึก Preset"
-      hint={`${asking.colorOnly ? "เก็บเฉพาะสีของคลิปนี้พร้อมเส้นโค้งและ Keyframe" : "เก็บ Effect ทุกตัวของคลิปนี้พร้อมค่า ลำดับ และ Keyframe"} ใช้ได้กับทุกโปรเจกต์ในเครื่องนี้`}
+      hint={`${asking.colorOnly ? "เก็บเฉพาะสีของคลิปนี้พร้อมเส้นโค้งและ Keyframe" : `${contents(asking.clip)} พร้อม Keyframe และจังหวะ`} อยู่ในแท็บ Preset ใช้ได้กับทุกโปรเจกต์ในเครื่องนี้`}
       onSubmit={(name) => presets.save(asking.clip, name, asking.colorOnly ?? false)}
     />
   );

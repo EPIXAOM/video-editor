@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { create } from "zustand";
 import type { BinView } from "../generated/BinView";
+import type { Folder } from "../generated/Folder";
 import type { ImportProgress } from "../generated/ImportProgress";
 import type { PlaceMode } from "../generated/PlaceMode";
 import type { ImportReport } from "../generated/ImportReport";
@@ -11,6 +12,7 @@ import type { Settings } from "../generated/Settings";
 import type { StartInfo } from "../generated/StartInfo";
 import type { TimelineCommand } from "../generated/TimelineCommand";
 import type { UserError } from "../generated/UserError";
+import { chosenFiles, treeOf } from "../editor/folders";
 import { type Filter, NO_FILTER, type SortKey } from "../editor/mediaList";
 import { api } from "../services/api";
 import { toUserError } from "../services/errors";
@@ -18,6 +20,7 @@ import { library } from "./library";
 import { attachPlayer } from "./player";
 import { preferences } from "./preferences";
 import { clearThumbnails } from "../services/thumbnails";
+import { missingSoundsNotice } from "../timeline/sounds";
 import { clearWaveforms } from "../services/waveforms";
 
 /** สำเนาของ Project สำหรับแสดงผล ตัวจริงอยู่ใน Rust และแก้ได้ผ่าน `api` เท่านั้น */
@@ -29,9 +32,21 @@ interface AppStore {
   /** Smart Bin ที่กำลังดู null คือไฟล์ในโปรเจกต์ */
   source: string | null;
   binFiles: MediaRef[];
+  /** โฟลเดอร์จริงข้างใน Smart Bin ที่กำลังดู */
+  binFolders: Folder[];
+  /** แยกจากของโปรเจกต์ กลับไปดูโปรเจกต์แล้วจึงอยู่ที่เดิม */
+  openBinFolder: string | null;
   missing: ReadonlySet<string>;
+  /** ฟอนต์ที่ข้อความในโปรเจกต์ใช้แต่ไม่มีในเครื่อง */
+  missingFonts: ReadonlySet<string>;
   /** ไฟล์ที่เลือก เลือกไฟล์กับคลิปพร้อมกันไม่ได้ เพื่อให้ปุ่ม Delete ชัดเจน */
   selection: ReadonlySet<string>;
+  /** โฟลเดอร์ที่เลือกในแถบไฟล์ เลือกพร้อมไฟล์ได้ */
+  folders: ReadonlySet<string>;
+  /** โฟลเดอร์ของโปรเจกต์ที่เปิดดูอยู่ null คือชั้นนอกสุด */
+  openFolder: string | null;
+  /** โฟลเดอร์ที่กำลังพิมพ์ชื่อ */
+  namingFolder: string | null;
   /** คลิปที่เลือกบน Timeline รวมคลิปที่ลิงก์กัน */
   clips: ReadonlySet<string>;
   anchor: string | null;
@@ -44,13 +59,22 @@ interface AppStore {
   notice: string | null;
   error: UserError | null;
   fullscreen: boolean;
-  dialog: "settings" | "versions" | "preferences" | "shortcuts" | null;
+  dialog: "settings" | "versions" | "preferences" | null;
+  /** หมวดของหน้าตั้งค่าที่เปิดล่าสุด */
+  preferencesTab: PreferencesTab;
   /** การจัดวางแผง เป็นค่าของเครื่อง ไม่ใช่ของโปรเจกต์ */
   workspace: Workspace;
+  /** แท็บทางซ้ายของหน้าตัดต่อ */
+  library: "media" | "titles" | "subtitles" | "effects";
+  /** แท็บของแผงรายละเอียดที่เลือกไว้ คลิปข้อความจำแยกจากคลิปอื่น */
+  clipTab: ClipTab;
+  textTab: ClipTab;
   /** สิ่งที่จะทำต่อเมื่อผู้ใช้ตอบเรื่องงานที่ยังไม่บันทึก */
   afterUnsaved: (() => Promise<void>) | null;
 }
 
+export type PreferencesTab = "general" | "voice" | "shortcuts" | "storage";
+export type ClipTab = "text" | "visual" | "effects" | "sound";
 export type Workspace = "edit" | "cut" | "effects" | "color" | "audio";
 const WORKSPACE_KEY = "ve.workspace";
 
@@ -66,8 +90,14 @@ export const useApp = create<AppStore>(() => ({
   bins: [],
   source: null,
   binFiles: [],
+  binFolders: [],
+  openBinFolder: null,
   missing: new Set(),
+  missingFonts: new Set(),
   selection: new Set(),
+  folders: new Set(),
+  openFolder: null,
+  namingFolder: null,
   clips: new Set(),
   anchor: null,
   search: "",
@@ -80,7 +110,11 @@ export const useApp = create<AppStore>(() => ({
   error: null,
   fullscreen: false,
   dialog: null,
+  preferencesTab: "general",
   workspace: savedWorkspace(),
+  library: "media",
+  clipTab: "visual",
+  textTab: "text",
   afterUnsaved: null,
 }));
 
@@ -90,6 +124,18 @@ export function setWorkspace(workspace: Workspace) {
 }
 
 const { setState: set, getState: get } = useApp;
+
+// การเลือกอย่างอื่นต้องเลิกเลือกโฟลเดอร์ ไม่อย่างนั้น Delete จะลบโฟลเดอร์ที่ผู้ใช้ไม่ได้มองอยู่
+useApp.subscribe((now, before) => {
+  if (now.selection !== before.selection && now.folders === before.folders && now.folders.size > 0) set({ folders: new Set() });
+});
+
+// ใครกำลังเลือก Effect อยู่ ต้องเห็นค่าของ Effect ทันทีหลังใส่
+const choosingEffects = (s: AppStore) => s.workspace === "effects" || (s.workspace === "edit" && s.library === "effects");
+useApp.subscribe((now, before) => {
+  if (choosingEffects(now) && !choosingEffects(before)) set({ clipTab: "effects", textTab: "effects" });
+});
+if (choosingEffects(get())) set({ clipTab: "effects", textTab: "effects" });
 
 const NONE: MediaRef[] = [];
 /** ไฟล์ที่รายการกำลังแสดง ก่อนค้นหาและกรอง */
@@ -106,7 +152,22 @@ export async function attempt(work: () => Promise<void>): Promise<void> {
 }
 
 async function refreshMissing() {
-  if (get().view) set({ missing: new Set(await api.missingMedia()) });
+  if (!get().view) return;
+  set({ missing: new Set(await api.missingMedia()) });
+  await refreshFonts(true);
+}
+
+const usedFonts = () =>
+  [...new Set(get().view?.project.tracks.flatMap((t) => t.clips.flatMap((c) => c.text?.font ?? [])))].sort().join("\n");
+let checkedFonts = "";
+
+/** `again` คือตรวจแม้โปรเจกต์ใช้ฟอนต์ชุดเดิม เพราะผู้ใช้อาจเพิ่งติดตั้งฟอนต์ */
+async function refreshFonts(again: boolean) {
+  const fonts = usedFonts();
+  if (!again && fonts === checkedFonts) return;
+  checkedFonts = fonts;
+  const missingFonts = new Set(fonts ? await api.missingFonts() : []);
+  if (missingFonts.size > 0 || get().missingFonts.size > 0) set({ missingFonts });
 }
 
 /** ใช้เมื่อเปลี่ยน Project */
@@ -115,10 +176,12 @@ async function enter(view: SessionView | null) {
   clearThumbnails();
   clearWaveforms();
   set({
-    view, selection: new Set(), clips: new Set(), anchor: null, search: "", missing: new Set(), dialog: null,
-    source: null, binFiles: [], filter: NO_FILTER,
+    view, selection: new Set(), clips: new Set(), anchor: null, search: "", missing: new Set(), missingFonts: new Set(), dialog: null,
+    source: null, binFiles: [], binFolders: [], openBinFolder: null, filter: NO_FILTER, folders: new Set(), openFolder: null, namingFolder: null,
   });
   await refreshMissing();
+  const fonts = [...get().missingFonts];
+  if (fonts.length > 0) set({ notice: `ไม่พบฟอนต์ ${fonts.join(", ")} ในเครื่องนี้ ข้อความที่ใช้จะแสดงด้วย Leelawadee UI แทน` });
 }
 
 /** ใช้หลังแก้ไขใน Project เดิม ตัดรายการที่หายไปออกจากการเลือก */
@@ -127,8 +190,17 @@ function update(view: SessionView) {
   const clips = new Set(view.project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
   const keep = (chosen: ReadonlySet<string>, all: Set<string>) =>
     new Set([...chosen].filter((id) => all.has(id)));
-  const { source, selection } = get();
-  set({ view, selection: source ? selection : keep(selection, ids), clips: keep(get().clips, clips) });
+  const { source, selection, view: before } = get();
+  const known = new Set(view.project.folders?.map((f) => f.id));
+  // โฟลเดอร์ที่เปิดอยู่ถูกลบหรือเลิกทำไปแล้ว กลับไปชั้นที่ยังมีอยู่
+  let { openFolder } = get();
+  while (openFolder && !known.has(openFolder)) {
+    openFolder = before?.project.folders?.find((f) => f.id === openFolder)?.parent ?? null;
+  }
+  set({
+    view, openFolder, folders: source ? get().folders : keep(get().folders, known), selection: source ? selection : keep(selection, ids), clips: keep(get().clips, clips),
+  });
+  refreshFonts(false).catch(() => {});
 }
 
 /** ตำแหน่งไฟล์สื่ออาจเปลี่ยนไปด้วย */
@@ -154,6 +226,9 @@ async function save(choosePath: boolean): Promise<boolean> {
   });
   return saved;
 }
+
+/** ไฟล์ที่นำเข้าลงในโฟลเดอร์ที่ผู้ใช้เห็นอยู่ */
+const target = () => (get().source === null ? get().openFolder : null);
 
 async function runImport(
   start: (onProgress: (p: ImportProgress) => void) => Promise<ImportReport | null>,
@@ -242,6 +317,9 @@ export const actions = {
     await next();
   },
 
+  /** ผลของคำสั่งที่แก้โปรเจกต์นอก `editTimeline` */
+  accept: update,
+
   editTimeline: (command: TimelineCommand, gesture: number | null = null) =>
     attempt(async () => update(await api.editTimeline(command, gesture))),
   freezeFrame: (frame: number, insert: boolean) =>
@@ -259,14 +337,18 @@ export const actions = {
     const { source, selection } = get();
     const media = browserMedia(get()).filter((m) => selection.has(m.id)).map((m) => m.id);
     if (media.length === 0) return;
-    if (source) await attempt(async () => update((await api.useBinFiles(media, true, at, track, mode)).view));
+    const before = get().view;
+    if (source) await attempt(async () => update((await api.placeBinFiles(media, at, track, mode)).view));
     else await actions.editTimeline({ type: "place", media, at, ...(track ? { track } : {}), ...(mode ? { mode } : {}) });
+    const after = get().view;
+    const notice = before && after && before !== after ? missingSoundsNotice(before.project, after.project) : null;
+    if (notice) set({ notice });
   },
   addToProject: () =>
     attempt(async () => {
-      const { binFiles, selection } = get();
-      const ids = binFiles.filter((m) => selection.has(m.id)).map((m) => m.id);
-      const { view, added } = await api.useBinFiles(ids, false, null);
+      const { binFiles, binFolders, selection, folders } = get();
+      const chosen = chosenFiles(treeOf(binFolders), binFiles, selection, folders);
+      const { view, added } = await api.addBinFiles(chosen.ids, chosen.folders);
       update(view);
       set({ notice: added > 0 ? `เพิ่ม ${added} ไฟล์เข้าโปรเจกต์` : "ไฟล์ที่เลือกมีในโปรเจกต์อยู่แล้ว" });
     }),
@@ -286,9 +368,9 @@ export const actions = {
     }),
   fail: (e: unknown) => set({ error: toUserError(e) }),
 
-  importDialog: () => runImport(api.importDialog),
-  importFolder: () => runImport(api.importFolderDialog),
-  importPaths: (paths: string[]) => runImport((p) => api.importPaths(paths, p)),
+  importDialog: () => runImport((p) => api.importDialog(target(), p)),
+  importFolder: () => runImport((p) => api.importFolderDialog(target(), p)),
+  importPaths: (paths: string[]) => runImport((p) => api.importPaths(paths, target(), p)),
   cancelImport: () => attempt(api.cancelImport),
   /** ให้ผู้ใช้ชี้ตำแหน่งใหม่ของไฟล์ ไฟล์อื่นที่ย้ายไปด้วยกันจะถูกจับคู่ให้ */
   relink: (id: string) =>
@@ -299,11 +381,45 @@ export const actions = {
       set({ notice: relinkNotice(report) });
       await refreshMissing();
     }),
+  /** ย้ายไฟล์ที่โปรแกรมสร้างไป Recycle Bin ผู้เรียกแสดงข้อผิดพลาดเอง */
+  recycleAssets: async (paths: string[]) => {
+    const report = await api.recycleAssets(paths);
+    if (report.view) {
+      update(report.view);
+      await refreshMissing();
+    }
+    return report;
+  },
   removeSelected: () =>
     attempt(async () => {
-      const ids = [...get().selection];
-      if (ids.length > 0) update(await api.removeMedia(ids));
+      const [media, folders] = [[...get().selection], [...get().folders]];
+      if (media.length + folders.length > 0) update(await api.removeMedia(media, folders));
     }),
+  goToFolder: (folder: string | null) =>
+    set({ ...(get().source ? { openBinFolder: folder } : { openFolder: folder }), selection: new Set(), folders: new Set(), clips: new Set(), anchor: null, namingFolder: null, search: "", filter: NO_FILTER }),
+  /** สร้างในโฟลเดอร์ที่เปิดอยู่ แล้วพิมพ์ชื่อต่อได้ทันที */
+  newFolder: async () => {
+    const old = new Set(get().view?.project.folders?.map((f) => f.id));
+    set({ search: "", filter: NO_FILTER });
+    await actions.editTimeline({ type: "addFolder", parent: get().openFolder, name: "โฟลเดอร์ใหม่" });
+    const added = get().view?.project.folders?.find((f) => !old.has(f.id));
+    if (added) set({ namingFolder: added.id, folders: new Set([added.id]), selection: new Set(), clips: new Set(), anchor: added.id });
+  },
+  renameFolder: async (folder: string, name: string) => {
+    set({ namingFolder: null });
+    const old = get().view?.project.folders?.find((f) => f.id === folder);
+    if (old && name.trim() && name.trim() !== old.name) await actions.editTimeline({ type: "renameFolder", folder, name });
+  },
+  /** ย้ายสิ่งที่เลือกไว้ */
+  moveSelected: async (to: string | null) => {
+    const project = get().view?.project;
+    const home = new Map(project?.folders?.flatMap((f) => f.media.map((m) => [m, f.id] as const)));
+    const parent = new Map(project?.folders?.map((f) => [f.id, f.parent]));
+    const media = [...get().selection].filter((id) => (home.get(id) ?? null) !== to);
+    const folders = [...get().folders].filter((id) => id !== to && parent.get(id) !== to);
+    if (media.length + folders.length === 0) return;
+    await actions.editTimeline({ type: "moveToFolder", media, folders, to });
+  },
   reveal: (id: string) => attempt(() => api.revealMedia(id)),
   /** ทำเบื้องหลังเมื่อกลับมาที่หน้าต่าง จึงต้องไม่ลบข้อความที่ผู้ใช้กำลังอ่าน */
   refreshMissing: () => refreshMissing().catch(() => {}),

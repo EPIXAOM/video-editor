@@ -291,6 +291,97 @@ fn the_scene_matches_its_golden_image() {
     assert!(mean < 1.0 && p99 <= 8, "mean {mean} p99 {p99}");
 }
 
+/// ข้อความอยู่ในตัวอ่านเดียวกับภาพ: แก้ขณะหยุดเล่นเห็นทันที และเลื่อนไปที่ใดก็ได้ภาพเดียวกับเล่นต่อเนื่อง
+#[test]
+fn texts_are_layers_that_redraw_and_animate() {
+    use ve_core::text::{Text, TextMotion, TextPatch};
+    let mut h = history(640, 360);
+    put(&mut h, &WIDE, 0);
+    let text = Text {
+        content: "ที่ น้ำ ปั้น กู้".into(),
+        size: 60.0,
+        enter: TextMotion::Type,
+        enter_duration: 10,
+        exit: TextMotion::Up,
+        exit_duration: 10,
+        ..Text::default()
+    };
+    run(
+        &mut h,
+        T::AddText {
+            text: Box::new(text),
+            x: 0.0,
+            y: 0.0,
+            at: 0,
+        },
+    );
+    let project = h.current();
+    let mut clips = project.tracks.iter().flat_map(|t| &t.clips);
+    let id = clips.rfind(|c| c.text.is_some()).unwrap().id;
+    run(
+        &mut h,
+        T::Trim {
+            clip: id,
+            edge: ve_core::edit::Edge::End,
+            to: 40,
+        },
+    );
+    let size = FrameSize::preview(&h.current().settings, PreviewQuality::Full);
+    let played = render(&h.current(), size, 0, 45);
+    for at in [0, 4, 9, 20, 33, 39, 40] {
+        assert!(
+            played[at] == render(&h.current(), size, at as i64, 1)[0],
+            "{at}"
+        );
+    }
+    let mut bare = h.current().as_ref().clone();
+    for track in &mut bare.tracks {
+        track.clips.retain(|c| c.id != id);
+    }
+    let bare = render(&Arc::new(bare), size, 0, 45);
+    let changed = |at: usize| {
+        let pairs = played[at].iter().zip(&bare[at]);
+        pairs.filter(|(a, b)| a.abs_diff(**b) > 20).count()
+    };
+    assert!(changed(3) > 0 && changed(3) < changed(6) && changed(6) < changed(20));
+    assert_eq!(changed(40), 0, "nothing is left after the clip");
+
+    let mut video = TimelineVideo::new(TOOLS.clone(), h.current(), size, 20);
+    video.read_into(&mut Vec::new()).unwrap();
+    video.release();
+    for patch in [
+        TextPatch {
+            content: Some("แก้แล้ว".into()),
+            ..TextPatch::default()
+        },
+        TextPatch {
+            outline_width: Some(5.0),
+            ..TextPatch::default()
+        },
+        TextPatch {
+            exit_duration: Some(30),
+            ..TextPatch::default()
+        },
+    ] {
+        let clips = vec![id];
+        run(
+            &mut h,
+            T::SetText {
+                clips,
+                patch: Box::new(patch),
+            },
+        );
+        let mut redrawn = Vec::new();
+        let started = std::time::Instant::now();
+        assert!(video.recompose(h.current(), &mut redrawn).unwrap());
+        println!(
+            "text redraw {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        assert!(redrawn == render(&h.current(), size, 20, 1)[0]);
+    }
+}
+
 #[test]
 fn dragging_a_value_redraws_without_decoding_again() {
     let mut h = history(640, 360);

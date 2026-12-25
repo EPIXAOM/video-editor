@@ -1,6 +1,7 @@
 //! การวัดผลของ M0: ส่งเฟรมเข้า WebView ทันหรือไม่ seek เร็วแค่ไหน และ encoder ใดใช้ได้
 
 use crate::error::UserError;
+use crate::state::{AppState, lock};
 use crate::{BenchArgs, Tools};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -229,9 +230,14 @@ pub async fn graphics_adapter() -> Reply<GraphicsAdapter> {
 }
 
 #[tauri::command]
-pub async fn check_encoders(tools: State<'_, Tools>) -> Reply<Vec<EncoderStatus>> {
+pub async fn check_encoders(
+    tools: State<'_, Tools>,
+    state: State<'_, AppState>,
+) -> Reply<Vec<EncoderStatus>> {
     let tools = tools.get()?.clone();
-    background(move || Ok(encoders::check_all(&tools))).await
+    let all = background(move || Ok(encoders::check_all(&tools))).await?;
+    *lock(&state.encoders) = Some(all.clone());
+    Ok(all)
 }
 
 /// เขียนผลไปที่ไฟล์จาก `--bench` เท่านั้น หน้าเว็บเลือกตำแหน่งไฟล์เองไม่ได้

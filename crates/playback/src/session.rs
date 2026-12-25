@@ -93,17 +93,20 @@ pub struct Session {
     metered: Option<(Instant, Levels)>,
     problems: Receiver<PlaybackError>,
     shown: Option<Frame>,
+    /// เวลาที่เฟรมแรกเริ่มดังหรือปรากฏ
+    started: Option<Instant>,
     stats: Stats,
 }
 
 impl Session {
+    /// `audio_delay` ไม่มีค่าคือเล่นแบบไม่มีเสียง
     pub fn start(
         tools: &FfmpegTools,
         project: Arc<Project>,
         video: TimelineVideo,
         size: FrameSize,
         from: Frame,
-        audio_delay: Duration,
+        audio_delay: Option<Duration>,
         speed: u32,
     ) -> Self {
         let (problem, problems) = channel();
@@ -117,10 +120,11 @@ impl Session {
         std::thread::spawn(move || decode_video(video, end, size, &picture_out, &report));
 
         // เล่นเร็วหรือช้ากว่าปกติไม่มีเสียง เพราะเปลี่ยนความเร็วเสียงแบบทันทีต้องใช้ตัวประมวลผลเสียงที่ยังไม่มี
-        let output = if speed == NORMAL_SPEED {
-            Output::open(AUDIO_AHEAD_SECONDS, audio_delay).map(Some)
-        } else {
-            Ok(None)
+        let output = match audio_delay {
+            Some(delay) if speed == NORMAL_SPEED => {
+                Output::open(AUDIO_AHEAD_SECONDS, delay).map(Some)
+            }
+            _ => Ok(None),
         };
         let wall = |sample_rate| Clock::Wall {
             started: None,
@@ -154,6 +158,7 @@ impl Session {
             metered: None,
             problems,
             shown: None,
+            started: None,
             stats: Stats::default(),
         }
     }
@@ -195,6 +200,10 @@ impl Session {
         self.shown.unwrap_or(self.from)
     }
 
+    pub fn started(&self) -> Option<Instant> {
+        self.started
+    }
+
     pub fn stats(&self) -> Stats {
         let gaps = match &self.clock {
             Clock::Audio(output) => output.gaps(),
@@ -228,6 +237,10 @@ impl Session {
         };
         let rate = self.project.settings.frame_rate;
         let sample_rate = self.clock.sample_rate();
+        if self.started.is_none() {
+            let since = Duration::from_secs_f64(played as f64 / f64::from(sample_rate));
+            self.started = Instant::now().checked_sub(since);
+        }
         let position = rate.samples(self.from, sample_rate) + played;
         let ticks = Ticks::PER_SECOND / i64::from(sample_rate) * position;
         let due = rate.frames(Ticks(ticks)).max(self.from);

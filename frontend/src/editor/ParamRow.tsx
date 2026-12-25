@@ -7,6 +7,7 @@ import { INTERPOLATIONS, animated, keyframeAt, paramAt } from "../keyframes";
 import { startGesture } from "../services/gesture";
 import { actions } from "../stores/app";
 import { player } from "../stores/player";
+import { useEdit } from "./edit";
 
 /** ค่าหนึ่งค่าที่ปรับได้และมี Keyframe ได้ ใช้ทั้งค่าภาพและค่าของ Effect */
 export interface ParamBinding {
@@ -28,6 +29,8 @@ export interface ParamBinding {
   /** ไม่ระบุถ้าค่านี้มี Keyframe ไม่ได้ */
   toggle?: (frame: number) => TimelineCommand;
   reset: () => TimelineCommand;
+  /** แถบเลื่อนแบบ log สำหรับช่วงที่กว้างมาก */
+  log?: boolean;
 }
 
 export const roundTo = (digits: number, value: number) => {
@@ -49,6 +52,7 @@ export function ParamRow({ binding, clip, at, slider = false, wide = false }: {
   /** แสดงแถบเลื่อนใต้แถว ข้อความคือสีของแถบแบบ CSS */
   slider?: boolean | string;
 }) {
+  const edit = useEdit();
   const b = binding;
   const param = b.param;
   const local = at - clip.start;
@@ -74,14 +78,14 @@ export function ParamRow({ binding, clip, at, slider = false, wide = false }: {
       setText(String(value));
       return;
     }
-    void actions.editTimeline(b.set(round(clamp(v)), frame));
+    void edit(b.set(round(clamp(v)), frame));
   };
 
   // ลากชื่อค่าไปซ้ายขวาเพื่อปรับ กด Shift ค้างไว้เพื่อปรับเร็วขึ้นสิบเท่า
   const onPointerDown = (e: PointerEvent<HTMLSpanElement>) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, from: value, gesture: startGesture() };
+    drag.current = { x: e.clientX, from: value, gesture: startGesture(edit) };
   };
   const onPointerMove = (e: PointerEvent<HTMLSpanElement>) => {
     const d = drag.current;
@@ -138,14 +142,14 @@ export function ParamRow({ binding, clip, at, slider = false, wide = false }: {
         type="button" aria-label={`Keyframe ของ${b.name}`} aria-pressed={key !== undefined}
         title={key ? "ลบ Keyframe ที่ Playhead" : "เพิ่ม Keyframe ที่ Playhead ด้วยค่าปัจจุบัน"}
         className={`grid h-6 w-5 shrink-0 place-items-center rounded text-sm ${key ? "text-accent" : animated(param) ? "text-accent/60" : "text-muted"} hover:bg-raised`}
-        onClick={() => void actions.editTimeline(toggle(at))}
+        onClick={() => void edit(toggle(at))}
       >
         {key ? "◆" : "◇"}
       </button>}
       {animated(param) && (
         <KeyButton label={`Keyframe ถัดไปของ${b.name}`} disabled={next === undefined} onClick={() => next !== undefined && player.seek(next)}>›</KeyButton>
       )}
-      <KeyButton label={`คืนค่าเริ่มต้นของ${b.name}`} disabled={isDefault} onClick={() => void actions.editTimeline(b.reset())}>
+      <KeyButton label={`คืนค่าเริ่มต้นของ${b.name}`} disabled={isDefault} onClick={() => void edit(b.reset())}>
         ↺
       </KeyButton>
     </div>
@@ -155,8 +159,8 @@ export function ParamRow({ binding, clip, at, slider = false, wide = false }: {
     <div className="pb-1.5">
       {row}
       <Slider
-        value={value} min={b.min} max={b.max} step={b.drag} log={logarithmic(b)} valueText={`${value} ${b.unit}`} label={`แถบเลื่อน${b.name}`} track={typeof slider === "string" ? slider : undefined}
-        command={(v) => b.set(round(v), at)} onReset={() => !isDefault && void actions.editTimeline(b.reset())}
+        value={value} min={b.min} max={b.max} step={b.drag} log={b.log ?? logarithmic(b)} valueText={`${value} ${b.unit}`} label={`แถบเลื่อน${b.name}`} track={typeof slider === "string" ? slider : undefined}
+        command={(v) => b.set(round(v), at)} onReset={() => !isDefault && void edit(b.reset())}
       />
     </div>
   );
@@ -173,6 +177,7 @@ export function Slider(props: {
   log?: boolean; vertical?: boolean; disabled?: boolean; valueText?: string;
   command: (value: number) => TimelineCommand; onReset: () => void;
 }) {
+  const edit = useEdit();
   const gesture = useRef<ReturnType<typeof startGesture> | null>(null);
   // ค่าระหว่างลาก หัวเลื่อนจึงไม่กระตุกกลับไปค่าที่ Rust ยังตอบไม่ถึง
   const [live, setLive] = useState<number | null>(null);
@@ -193,7 +198,7 @@ export function Slider(props: {
       className={`value-slider block disabled:opacity-40 ${props.vertical ? "fader" : "w-full"}`} style={{ "--track": props.track } as CSSProperties}
       onChange={(e) => {
         const next = valueAt(Number(e.target.value));
-        gesture.current ??= startGesture();
+        gesture.current ??= startGesture(edit);
         setLive(next);
         gesture.current.send(props.command(next));
       }}
@@ -241,19 +246,27 @@ export function InterpolationField({ params, clip, at }: { params: Keyed[]; clip
     <div className="mt-3 grid gap-2 border-t border-line pt-3">
       <label className="grid gap-1">
         <span className="text-xs text-muted">การเปลี่ยนค่าจาก Keyframe นี้ไปตัวถัดไป</span>
-        <select
-          value={current.type} aria-label="การเปลี่ยนค่าระหว่าง Keyframe"
-          className="h-8 rounded-md bg-raised px-2"
-          onChange={(e) => {
-            const type = e.target.value as Interpolation["type"];
-            void apply(type === "bezier" ? { type, ...DEFAULT_CURVE } : ({ type } as Interpolation));
-          }}
-        >
-          {INTERPOLATIONS.map((i) => <option key={i.type} value={i.type}>{i.label}</option>)}
-        </select>
+        <InterpolationSelect value={current} label="การเปลี่ยนค่าระหว่าง Keyframe" onChange={(i) => void apply(i)} />
       </label>
       {current.type === "bezier" && <CurveFields curve={current} onChange={(c) => void apply(c)} />}
     </div>
+  );
+}
+
+export function InterpolationSelect({ value, label, mixed = false, disabled = false, onChange }: {
+  value: Interpolation | null; label: string; mixed?: boolean; disabled?: boolean; onChange: (interpolation: Interpolation) => void;
+}) {
+  return (
+    <select
+      value={value?.type ?? ""} aria-label={label} title={label} disabled={disabled} className="h-8 rounded-md bg-raised px-2 disabled:opacity-40"
+      onChange={(e) => {
+        const type = e.target.value as Interpolation["type"];
+        onChange(type === "bezier" ? { type, ...DEFAULT_CURVE } : ({ type } as Interpolation));
+      }}
+    >
+      {!value && <option value="" disabled>{mixed ? "หลายแบบ" : "จังหวะ"}</option>}
+      {INTERPOLATIONS.map((i) => <option key={i.type} value={i.type}>{i.label}</option>)}
+    </select>
   );
 }
 

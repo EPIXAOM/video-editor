@@ -41,6 +41,50 @@ fn save_then_load_returns_the_same_project() {
 }
 
 #[test]
+fn texts_are_kept_and_unknown_values_get_defaults() {
+    use ve_core::text::{Text, TextMotion};
+    use ve_core::{Command, History, TimelineCommand as T};
+    let dir = temp("text");
+    let path = dir.join("ตัวอย่าง v1.rvproj");
+    let mut history = History::opened(sample(&dir));
+    let text = Text {
+        content: "ที่ น้ำ\nปั้น กู้".into(),
+        font: "ฟอนต์ที่ไม่มี".into(),
+        enter: TextMotion::Type,
+        ..Text::default()
+    };
+    let add = T::AddText {
+        text: Box::new(text),
+        x: 1.5,
+        y: 0.0,
+        at: 0,
+    };
+    history.apply(Command::Timeline(add)).unwrap();
+    let project = history.current();
+    project_file::save(&path, &project).unwrap();
+    assert_eq!(project_file::load(&path).unwrap(), *project);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    // ไฟล์ที่ไม่มีค่าบางอย่าง เช่นจากรุ่นย่อยก่อนหน้า ได้ค่าเริ่มต้น
+    let mut value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let tracks = value["project"]["tracks"].as_array_mut().unwrap();
+    let clips = tracks
+        .iter_mut()
+        .flat_map(|t| t["clips"].as_array_mut().unwrap());
+    for clip in clips.filter(|c| c["text"].is_object()) {
+        clip["text"].as_object_mut().unwrap().remove("lineSpacing");
+    }
+    std::fs::write(&path, value.to_string()).unwrap();
+    assert_eq!(project_file::load(&path).unwrap(), *project);
+    // ค่าที่ผิดต้องถูกปฏิเสธ ไม่ใช่ทำให้โปรแกรมล้มตอนวาด
+    std::fs::write(
+        &path,
+        value.to_string().replace("\"size\":96.0", "\"size\":-1"),
+    )
+    .unwrap();
+    assert!(project_file::load(&path).is_err());
+}
+
+#[test]
 fn colour_is_kept_and_files_from_before_it_still_open() {
     use ve_core::effect::EffectKind;
     use ve_core::{Command, History, TimelineCommand as T};
@@ -224,4 +268,39 @@ fn earlier_versions_are_kept_and_limited() {
         store.load(&file, 1),
         Err(StorageError::NotFound(_))
     ));
+}
+
+#[test]
+fn folders_are_kept_and_files_without_them_still_open() {
+    use ve_core::{Command, History, TimelineCommand as T};
+    let dir = temp("folders");
+    let path = dir.join("ตัวอย่าง v1.rvproj");
+    let mut history = History::opened(sample(&dir));
+    project_file::save(&path, &history.current()).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("folders"));
+    assert_eq!(project_file::load(&path).unwrap(), *history.current());
+
+    let name = "ทริป".into();
+    let add = T::AddFolder { parent: None, name };
+    history.apply(Command::Timeline(add)).unwrap();
+    let project = history.current();
+    let file = T::MoveToFolder {
+        media: vec![project.media[0].id],
+        folders: Vec::new(),
+        to: Some(project.folders[0].id),
+    };
+    history.apply(Command::Timeline(file)).unwrap();
+    let project = history.current();
+    project_file::save(&path, &project).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("pinned"));
+    assert_eq!(project_file::load(&path).unwrap(), *project);
+
+    let folder = project.folders[0].id;
+    let pin = T::PinFolder {
+        folder,
+        pinned: true,
+    };
+    history.apply(Command::Timeline(pin)).unwrap();
+    project_file::save(&path, &history.current()).unwrap();
+    assert_eq!(project_file::load(&path).unwrap(), *history.current());
 }

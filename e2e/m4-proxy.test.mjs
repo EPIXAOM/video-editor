@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { answerDialog, ffmpeg, launch, resetWork, work } from "./driver.mjs";
+import { answerDialog, ffmpeg, fromMenu, launch, openPreferences, resetWork, work } from "./driver.mjs";
 
 const SECONDS = 12;
 const film = join(work, "ภูเขา 4K.mp4");
@@ -25,7 +25,7 @@ const badge = (name) => tile(name).getByTitle("มี Proxy แล้ว");
 
 async function importFiles(...paths) {
   answerDialog(...paths);
-  await button("นำเข้าไฟล์").first().click();
+  await fromMenu(page, "เพิ่ม", "นำเข้าไฟล์");
 }
 
 async function commandLines() {
@@ -110,7 +110,7 @@ test("4K plays through the proxy at 30 fps in every quality", async () => {
 
 test("export reads the original file, not the proxy", async () => {
   await button("ส่งออก").click();
-  await dialog().getByLabel("เข้ารหัสด้วย").selectOption("libopenh264");
+  await dialog().getByLabel("เข้ารหัสด้วย").selectOption("software");
   answerDialog(join(work, "out", "ผล.mp4"));
   await dialog().getByRole("button", { name: "เลือกที่บันทึกแล้วส่งออก" }).click();
   let lines = [];
@@ -169,22 +169,22 @@ test("cancelling stops the work and leaves nothing behind", async () => {
 });
 
 test("preferences take effect, are remembered, and the cache can be emptied", async () => {
-  await page.keyboard.press("Control+Comma");
+  await openPreferences(page, "พื้นที่และ Proxy");
   await dialog().getByTestId("cache-size").getByText(/ใช้อยู่ .*MB/).waitFor();
   await page.screenshot({ path: join(work, "preferences.png") });
-  await dialog().getByLabel("ใช้ Proxy").uncheck();
+  await dialog().getByLabel("เล่นด้วย Proxy").uncheck();
   await dialog().getByLabel("สร้าง Proxy ให้เอง").uncheck();
   await dialog().getByLabel("ใช้พื้นที่ไม่เกิน").selectOption("50");
-  await dialog().getByRole("button", { name: "เสร็จ" }).click();
+  await dialog().getByRole("button", { name: "ปิด", exact: true }).click();
   const seen = await play(3);
   console.log(`ไม่ใช้ Proxy: เห็น ${seen.shown} จาก ${seen.span} เฟรม`);
   assert.ok(seen.lines.filter((l) => l.includes("rawvideo")).every((l) => l.includes("4K.mp4")), seen.lines.join("\n"));
 
-  await page.keyboard.press("Control+Comma");
+  await openPreferences(page, "พื้นที่และ Proxy");
   await dialog().getByRole("button", { name: "ลบไฟล์ชั่วคราว" }).click();
   await dialog().getByText("ใช้อยู่ 0").waitFor();
   assert.equal(made().length, 0);
-  await dialog().getByRole("button", { name: "เสร็จ" }).click();
+  await dialog().getByRole("button", { name: "ปิด", exact: true }).click();
   await badge("ภูเขา").waitFor({ state: "detached" });
   assert.ok(existsSync(film), "originals stay");
 
@@ -192,6 +192,7 @@ test("preferences take effect, are remembered, and the cache can be emptied", as
   app = await launch();
   page = app.page;
   await button("ตั้งค่าโปรแกรม").click();
+  await dialog().getByRole("tab", { name: "พื้นที่และ Proxy" }).click();
   assert.equal(await dialog().getByLabel("ใช้พื้นที่ไม่เกิน").inputValue(), "50");
-  assert.equal(await dialog().getByLabel("ใช้ Proxy").isChecked(), false);
+  assert.equal(await dialog().getByLabel("เล่นด้วย Proxy").isChecked(), false);
 });

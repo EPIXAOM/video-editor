@@ -4,7 +4,7 @@ import type { AudioFilter } from "../generated/AudioFilter";
 import type { AudioPreset } from "../generated/AudioPreset";
 import type { Track } from "../generated/Track";
 import { api } from "../services/api";
-import { actions, attempt, useApp } from "../stores/app";
+import { attempt, useApp } from "../stores/app";
 import { presets } from "../stores/presets";
 
 interface AudioStore {
@@ -58,8 +58,6 @@ export const audio = {
     }),
   choose: (bus: string | null) => set({ bus }),
   setReplace: (replace: boolean) => set({ replace }),
-  apply: (track: string | null, filters: AudioFilter[]) =>
-    actions.editTimeline({ type: "applyFilters", track, filters, replace: get().replace }),
   askSave: (track: string | null) =>
     presets.ask({
       type: "name", title: "บันทึก Filter เป็น Preset", initial: "Preset เสียงของฉัน", submit: "บันทึก Preset",

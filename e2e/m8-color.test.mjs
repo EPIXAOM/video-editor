@@ -215,6 +215,7 @@ test("a colour preset replaces only the colour of the chosen clips", async () =>
 
   // คลิปที่สองมีเบลออยู่ก่อน Effect อื่นต้องคงเดิม
   await page.keyboard.press("Control+Digit3");
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await clips().nth(1).click({ position: { x: 60, y: 40 } });
   await button("ใส่ เบลอ").click();
   const cards = () => page.locator("section[aria-label='เอฟเฟกต์'] li").evaluateAll((all) => all.map((li) => li.getAttribute("aria-label")).join());

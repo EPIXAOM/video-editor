@@ -1,5 +1,6 @@
 import { CopyPlus, Pencil, Trash2, Upload } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Button } from "../components/Button";
 import type { Edge } from "../generated/Edge";
 import type { EffectPreset } from "../generated/EffectPreset";
@@ -7,6 +8,7 @@ import type { Project } from "../generated/Project";
 import { actions, useApp } from "../stores/app";
 import { presets, usePresets } from "../stores/presets";
 import { CATEGORY_LABELS, specOf, useEffectCatalog } from "./EffectsPanel";
+import { motionLabels, savableParts } from "../motion/lanes";
 import { KeyButton } from "./ParamRow";
 
 type Tab = "effects" | "transitions" | "presets";
@@ -112,21 +114,35 @@ function Transitions({ ids }: { ids: string[] }) {
 }
 
 function Presets({ ids }: { ids: string[] }) {
-  const replace = usePresets((s) => s.replace);
+  const { replace, keepPlace, placement } = usePresets(useShallow(({ replace, keepPlace, placement }) => ({ replace, keepPlace, placement })));
   const project = useApp((s) => s.view?.project);
   const [only] = ids;
   const clip = ids.length === 1 ? project?.tracks.flatMap((t) => t.clips).find((c) => c.id === only) : undefined;
-  const savable = (clip?.effects?.length ?? 0) > 0;
+  const parts = savableParts(clip);
+  const savable = parts.effects > 0 || parts.motion.length > 0;
   return (
     <PresetList
-      ids={ids} savable={savable} saveHint={savable ? "เก็บ Effect ทุกตัวของคลิปที่เลือก" : "เลือกหนึ่งคลิปที่มี Effect ก่อน"}
-      onSave={() => clip && presets.ask({ type: "save", clip: clip.id, name: "Preset ใหม่" })}
-      empty="ยังไม่มี Preset ปรับ Effect ในคลิปแล้วกด “บันทึกจากคลิปนี้” หรือนำเข้าไฟล์ .vefx"
+      ids={ids} savable={savable} saveHint={savable ? "เก็บ Effect และการเคลื่อนไหวของคลิปที่เลือก" : "เลือกหนึ่งคลิปที่มี Effect หรือ Keyframe ก่อน"}
+      onSave={() => clip && presets.ask({ type: "save", clip: clip.id, name: "Effect ของฉัน" })}
+      empty="ยังไม่มี Preset ใส่ Effect หรือทำการเคลื่อนไหวด้วย Keyframe แล้วกด “บันทึกจากคลิปนี้” หรือนำเข้าไฟล์ .vefx"
       onApply={(preset) => void presets.apply(preset, ids)}
     >
       <label className="mt-3 flex items-center gap-2">
         <input type="checkbox" className="size-4 accent-accent" checked={replace} onChange={(e) => presets.setReplace(e.target.checked)} />
         แทนที่ Effect เดิมของคลิป
+      </label>
+      <label className="mt-2 flex items-center gap-2" title="ภาพที่ย่อหรือย้ายไว้แล้วจะเคลื่อนไหวรอบจุดเดิม ปิดไว้เพื่อใช้ตำแหน่งและขนาดเหมือนตอนสร้าง">
+        <input type="checkbox" className="size-4 accent-accent" checked={keepPlace} onChange={(e) => presets.setKeepPlace(e.target.checked)} />
+        คงตำแหน่งและขนาดของคลิปไว้
+      </label>
+      <label className="mt-2 flex items-center justify-between gap-2">
+        <span className="text-muted">วาง Keyframe</span>
+        <select value={placement} aria-label="วาง Keyframe ที่" className="h-7 min-w-0 rounded-md bg-raised px-2" onChange={(e) => presets.setPlacement(e.target.value as typeof placement)}>
+          <option value="start">ที่ต้นคลิป</option>
+          <option value="end">ให้จบที่ท้ายคลิป</option>
+          <option value="playhead">เริ่มที่ Playhead</option>
+          <option value="stretch">ยืดให้เต็มคลิป</option>
+        </select>
       </label>
     </PresetList>
   );
@@ -157,7 +173,9 @@ export function PresetList({ ids, only, savable, saveHint, onSave, empty, onAppl
 
 function PresetRow({ preset, ids, onApply }: { preset: EffectPreset; ids: string[]; onApply: () => void }) {
   const catalog = useEffectCatalog();
-  const names = catalog ? preset.effects.map((e) => specOf(catalog, e.kind)?.label).join(" → ") : "";
+  const chain = catalog ? preset.effects.map((e) => specOf(catalog, e.kind)?.label).join(" → ") : "";
+  const moving = motionLabels(preset.motion).join(" ");
+  const names = [moving && `เคลื่อนไหว: ${moving}`, chain].filter(Boolean).join(" · ");
   const { name } = preset;
   return (
     <li aria-label={`Preset ${name}`} className="min-w-0 rounded-md border border-line p-2">

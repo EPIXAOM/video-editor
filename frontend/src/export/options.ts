@@ -1,28 +1,19 @@
-import type { EncoderStatus } from "../generated/EncoderStatus";
-import type { Settings } from "../generated/Settings";
+import type { ExportField } from "../generated/ExportField";
+import type { ExportPreset } from "../generated/ExportPreset";
 
-export interface Size {
-  width: number;
-  height: number;
-}
+/** ชื่อ Preset ที่แปลว่าปรับค่าเอง ตรงกับ `CUSTOM` ใน Rust */
+export const CUSTOM = "กำหนดเอง";
 
-const SHORT_SIDES = [2160, 1440, 1080, 720, 480];
+/** ใช้แยก Preset ในรายการ ของที่มากับโปรแกรมไม่มี id และชื่อไม่ซ้ำกัน */
+export const presetKey = (preset: ExportPreset) => preset.id ?? preset.name;
 
-/** ขนาดของโปรเจกต์ก่อน ตามด้วยขนาดที่เล็กลงในสัดส่วนเดิม */
-export function exportSizes({ width, height }: Settings): Size[] {
-  const short = Math.min(width, height);
-  const even = (n: number) => Math.round(n / 2) * 2;
-  const smaller = SHORT_SIDES.filter((side) => side < short).map((side) => ({
-    width: even((width * side) / short),
-    height: even((height * side) / short),
-  }));
-  return [{ width, height }, ...smaller];
-}
+/** ค่าของตัวเลือกเป็นข้อความสำหรับ <select> */
+export const optionKey = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 
-/** การ์ดจอก่อนเพราะเร็วกว่ามาก รายการจาก Rust เรียงไว้แล้ว */
-export function defaultEncoder(encoders: EncoderStatus[], codec: string): string | null {
-  return encoders.find((e) => e.codec === codec && e.usable)?.name ?? null;
-}
+/** ค่าที่ตรงกับข้อความที่เลือกใน <select> */
+export const valueOf = (field: ExportField, key: string) => field.choices.find((c) => optionKey(c.value) === key)?.value;
+
+export const formatBitrate = (bits: number) => `${(bits / 1e6).toFixed(bits < 1e7 ? 1 : 0)} Mbps`;
 
 export function formatRemaining(seconds: number): string {
   if (seconds < 1) return "ใกล้เสร็จแล้ว";

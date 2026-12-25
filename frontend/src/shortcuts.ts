@@ -63,6 +63,21 @@ export function conflicts(keys: KeyMap): Map<string, string[]> {
   return found;
 }
 
+/** ตั้งคีย์ให้คำสั่ง และเอาออกจากคำสั่งอื่นที่ใช้คีย์นั้นอยู่ `taken` คือคำสั่งที่เสียคีย์ */
+export function assignKey(keys: KeyMap, id: string, key: Key | null): { keys: KeyMap; taken: string[] } {
+  const next = { ...keys };
+  // คำสั่งที่ตามกันเสมอใช้คีย์เดียวกัน
+  const put = (command: string, value: Key | null) => {
+    next[command] = value;
+    for (const [follower, leader] of Object.entries(FOLLOWS)) if (leader === command) next[follower] = value;
+  };
+  put(id, key);
+  const lost = (conflicts(next).get(id) ?? []).map((other) => FOLLOWS[other as CommandId] ?? other);
+  const taken = [...new Set(lost)];
+  for (const other of taken) put(other, null);
+  return { keys: next, taken };
+}
+
 export function currentKeys(): KeyMap {
   return Object.fromEntries(Object.entries(all()).map(([id, c]) => [id, c.key ?? null]));
 }

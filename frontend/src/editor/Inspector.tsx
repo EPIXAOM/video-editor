@@ -1,16 +1,19 @@
 import { type ReactNode, useState } from "react";
 import { CommandButton } from "../components/Button";
+import { Fold } from "../components/Fold";
 import type { Clip } from "../generated/Clip";
 import type { MediaRef } from "../generated/MediaRef";
 import type { Project } from "../generated/Project";
 import type { Settings } from "../generated/Settings";
 import { fileName, formatDuration, formatFrameRate, formatSize } from "../services/format";
-import { actions, browserMedia, useApp } from "../stores/app";
+import { actions, browserMedia, type ClipTab, useApp } from "../stores/app";
 import { usePreferences } from "../stores/preferences";
-import { allClips, formatTimecode } from "../timeline/geometry";
+import { allClips, clipName, formatTimecode } from "../timeline/geometry";
+import { soundName, soundsOf } from "../timeline/sounds";
 import { Picture } from "./MediaBrowser";
 import { ClipSoundPanel } from "../audio/ClipSoundPanel";
 import { EffectsPanel } from "./EffectsPanel";
+import { TextPanel } from "./TextPanel";
 import { TransformPanel } from "./TransformPanel";
 import { TransitionPanel } from "./TransitionPanel";
 
@@ -57,15 +60,21 @@ function MediaDetails({ media }: { media: MediaRef }) {
         {kind === "video" && video?.frameRate && (
           <Fact label="เฟรมต่อวินาที">{formatFrameRate(video.frameRate)}</Fact>
         )}
-        {video && <Fact label="รูปแบบภาพ">{video.codec}</Fact>}
-        {audio && <Fact label="รูปแบบเสียง">{audio.codec}</Fact>}
-        {audio && <Fact label="เสียง">{`${audio.sampleRate / 1000} kHz · ${audio.channels} ช่อง`}</Fact>}
-        {!audio && kind === "video" && <Fact label="เสียง">ไม่มี</Fact>}
-        {proxy && <Fact label="Proxy">มีแล้ว</Fact>}
         <Fact label="ขนาดไฟล์">{formatSize(media.sizeBytes)}</Fact>
       </Facts>
-      <p className="mt-3 text-muted">ตำแหน่งไฟล์</p>
-      <p className="break-all select-text">{media.path}</p>
+      <Fold id="media" title="ข้อมูลเพิ่มเติม">
+        <Facts>
+          {video && <Fact label="รูปแบบภาพ">{video.codec}</Fact>}
+          {audio && <Fact label="รูปแบบเสียง">{audio.codec}</Fact>}
+          {soundsOf(media).map((a, i, all) => (
+            <Fact key={i} label={all.length > 1 ? soundName(media, i) : "เสียง"}>{`${a.sampleRate / 1000} kHz · ${a.channels} ช่อง`}</Fact>
+          ))}
+          {!audio && kind === "video" && <Fact label="เสียง">ไม่มี</Fact>}
+          {proxy && <Fact label="Proxy">มีแล้ว</Fact>}
+        </Facts>
+        <p className="mt-3 text-muted">ตำแหน่งไฟล์</p>
+        <p className="break-all select-text">{media.path}</p>
+      </Fold>
     </>
   );
 }
@@ -117,46 +126,90 @@ function ClipDetails({ project, ids }: { project: Project; ids: ReadonlySet<stri
       <>
         <h2 className="font-semibold">เลือก {separate.size} คลิป</h2>
         <Facts><Fact label="ความยาวรวม">{formatTimecode(total, rate)}</Fact></Facts>
-        <SpeedField key={[...separate.values()].map((c) => c.id + c.speed).join()} clips={[...separate.values()]} />
-        {visual.length > 0 && <VisualPanels clips={visual} project={project} />}
-        {sounds.length > 0 && <ClipSoundPanel clips={sounds} project={project} />}
+        <ClipPanels
+          project={project} visual={visual} sounds={sounds}
+          speed={clips.some((c) => !c.text) && <SpeedField key={[...separate.values()].map((c) => c.id + c.speed).join()} clips={[...separate.values()]} />}
+        />
       </>
     );
   }
   const media = project.media.find((m) => m.id === clip.mediaId);
+  const still = clip.text !== undefined || media?.info.kind === "image";
   return (
     <>
-      <h2 className="font-semibold break-all">{media && fileName(media.path)}</h2>
-      <Facts>
-        <Fact label="เริ่มที่">{formatTimecode(clip.start, rate)}</Fact>
-        <Fact label="จบที่">{formatTimecode(clip.start + clip.duration, rate)}</Fact>
-        <Fact label="ความยาว">{formatTimecode(clip.duration, rate)}</Fact>
-        {media?.info.kind !== "image" && (
-          <Fact label="เริ่มจากต้นฉบับที่">{formatDuration(clip.sourceIn, 2)}</Fact>
-        )}
-      </Facts>
-      {media?.info.kind !== "image" && <SpeedField key={clip.id + clip.speed} clips={[...separate.values()]} />}
-      {visual.length > 0 && <VisualPanels clips={visual} project={project} />}
-      {sounds.length > 0 && <ClipSoundPanel clips={sounds} project={project} />}
+      <h2 className="font-semibold break-all">{clipName(project, clip)}</h2>
+      <ClipPanels
+        project={project} visual={visual} sounds={sounds}
+        speed={!still && <SpeedField key={clip.id + clip.speed} clips={[...separate.values()]} />}
+      />
+      <Fold id="clip" title="เวลาของคลิป">
+        <Facts>
+          <Fact label="เริ่มที่">{formatTimecode(clip.start, rate)}</Fact>
+          <Fact label="จบที่">{formatTimecode(clip.start + clip.duration, rate)}</Fact>
+          <Fact label="ความยาว">{formatTimecode(clip.duration, rate)}</Fact>
+          {!still && (
+            <Fact label="เริ่มจากต้นฉบับที่">{formatDuration(clip.sourceIn, 2)}</Fact>
+          )}
+        </Facts>
+      </Fold>
     </>
   );
 }
 
-/** หน้า Effects เอาเอฟเฟกต์ขึ้นก่อน จะได้เห็นทันทีหลังคลิกจากรายการ */
-function VisualPanels({ clips, project }: { clips: Clip[]; project: Project }) {
-  const effectsFirst = useApp((s) => s.workspace === "effects");
-  const transform = <TransformPanel key="transform" clips={clips} />;
+const TAB_LABEL: Record<ClipTab, string> = { text: "ข้อความ", visual: "ภาพ", effects: "เอฟเฟกต์", sound: "เสียง" };
+
+/** ค่าของคลิปแบ่งเป็นแท็บ แสดงเฉพาะแท็บที่คลิปที่เลือกมี */
+function ClipPanels({ project, visual, sounds, speed }: { project: Project; visual: Clip[]; sounds: Clip[]; speed: ReactNode }) {
+  const written = visual.filter((c) => c.text);
+  const memory = written.length > 0 ? "textTab" : "clipTab";
+  const chosen = useApp((s) => s[memory]);
+  const tabs: ClipTab[] = [
+    ...(written.length > 0 ? ["text" as const] : []),
+    ...(visual.length > 0 ? ["visual" as const, "effects" as const] : []),
+    ...(sounds.length > 0 ? ["sound" as const] : []),
+  ];
+  const tab = tabs.includes(chosen) ? chosen : tabs[0];
+  const used = visual.some((c) => (c.effects?.length ?? 0) > 0);
+  const choose = (id: ClipTab | undefined) => id && useApp.setState({ [memory]: id });
   return (
     <>
-      {!effectsFirst && transform}
-      <EffectsPanel clips={clips} />
-      <TransitionPanel clips={clips} project={project} />
-      {effectsFirst && transform}
+      {tabs.length > 1 && (
+        <div
+          role="tablist" aria-label="ค่าของคลิป" className="mt-3 flex gap-1 rounded-md bg-base-bg p-1"
+          onKeyDown={(e) => {
+            const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+            if (!step || !tab) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const next = (tabs.indexOf(tab) + step + tabs.length) % tabs.length;
+            choose(tabs[next]);
+            (e.currentTarget.children[next] as HTMLElement).focus();
+          }}
+        >
+          {tabs.map((id) => (
+            <button
+              key={id} type="button" role="tab" aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+              title={id === "effects" && used ? "คลิปนี้มี Effect" : undefined}
+              className={`flex h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded text-xs ${tab === id ? "bg-raised text-ink" : "text-muted hover:text-ink"}`}
+              onClick={() => choose(id)}
+            >
+              <span className="truncate">{TAB_LABEL[id]}</span>
+              {id === "effects" && used && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="[&>section:first-child]:mt-3 [&>section:first-child]:border-t-0 [&>section:first-child]:pt-0">
+        {tab === "text" && <TextPanel clips={written} rate={project.settings.frameRate} />}
+        {tab === "visual" && <><TransformPanel clips={visual} />{speed}</>}
+        {tab === "effects" && <><EffectsPanel clips={visual} /><TransitionPanel clips={visual} project={project} /></>}
+        {tab === "sound" && <><ClipSoundPanel clips={sounds} project={project} />{visual.length === 0 && speed}</>}
+      </div>
     </>
   );
 }
 
-const SPEEDS = [25, 50, 75, 100, 150, 200, 400];
+const SPEEDS = [50, 100, 150, 200];
 
 /** พิมพ์ร้อยละแล้วกด Enter หรือเลือกค่าที่ใช้บ่อย ความยาวคลิปเปลี่ยนตามและคลิปที่อยู่หลังเลื่อนตาม */
 export function SpeedField({ clips }: { clips: Clip[] }) {
